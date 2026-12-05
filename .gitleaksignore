@@ -1,0 +1,4 @@
+# Audited historical false positives (zero real secrets; every entry manually inspected).
+#
+# 1. Go function symbol reference in docs/authorization-survey.md (line 43)
+5df3cebc9e0a8e4ba8fde0e7f4b9b4fbaa140720:docs/authorization-survey.md:generic-api-key:43
