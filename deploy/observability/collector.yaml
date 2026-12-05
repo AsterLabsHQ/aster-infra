@@ -1,0 +1,102 @@
+extensions:
+  file_storage/checkpoints:
+    directory: /var/lib/ones-otel/checkpoints
+    create_directory: true
+    fsync: true
+    max_size: 16777216
+  file_storage/queue:
+    directory: /var/lib/ones-otel/queue
+    create_directory: true
+    fsync: true
+    # Leave space beyond the logical queue for bbolt metadata and page rewrites.
+    max_size: 536870912
+
+receivers:
+  filelog/ones:
+    include: ['/var/log/ones/*.jsonl', '/var/log/ones/*.jsonl.[0-9]*']
+    exclude: ['/var/log/ones/*.gz']
+    include_file_name: false
+    start_at: beginning
+    storage: file_storage/checkpoints
+    max_log_size: 64KiB
+    max_log_size_behavior: truncate
+    max_concurrent_files: 32
+    retry_on_failure:
+      enabled: true
+      initial_interval: 1s
+      max_interval: 30s
+      max_elapsed_time: 0s
+    operators:
+      - type: json_parser
+        on_error: drop_quiet
+        parse_ints: true
+        timestamp:
+          parse_from: attributes.time
+          layout_type: gotime
+          layout: '2006-01-02T15:04:05.999999999Z07:00'
+        severity:
+          parse_from: attributes.level
+      - type: filter
+        expr: 'attributes.service != "ones" || attributes.msg == nil'
+      - type: move
+        id: move_message
+        from: attributes.msg
+        to: body
+      - type: move
+        id: move_service
+        from: attributes.service
+        to: 'resource["service.name"]'
+      - type: remove
+        id: remove_time
+        field: attributes.time
+      - type: remove
+        id: remove_level
+        field: attributes.level
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 128
+    spike_limit_mib: 32
+  transform/ones_event:
+    error_mode: ignore
+    log_statements:
+      - 'set(log.event_name, log.attributes["event"]) where IsString(log.attributes["event"])'
+
+exporters:
+  otlp_http/ones:
+    logs_endpoint: ${env:ONES_OTLP_LOGS_ENDPOINT}
+    tls:
+      insecure: false
+      insecure_skip_verify: false
+    timeout: 10s
+    # Keep records in the durable queue before acknowledging the file reader.
+    sending_queue:
+      storage: file_storage/queue
+      sizer: bytes
+      queue_size: 268435456
+      num_consumers: 2
+    retry_on_failure:
+      enabled: true
+      initial_interval: 1s
+      max_interval: 30s
+      max_elapsed_time: 0s
+
+service:
+  extensions: [file_storage/checkpoints, file_storage/queue]
+  telemetry:
+    logs:
+      encoding: json
+    metrics:
+      level: basic
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 127.0.0.1
+                port: 8888
+  pipelines:
+    logs:
+      receivers: [filelog/ones]
+      processors: [memory_limiter, transform/ones_event]
+      exporters: [otlp_http/ones]

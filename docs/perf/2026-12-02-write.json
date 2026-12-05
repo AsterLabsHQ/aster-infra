@@ -1,0 +1,294 @@
+{
+  "generatedAt": "2026-12-01T17:59:34.5537987Z",
+  "gitCommit": "bc016dd",
+  "scale": "M",
+  "seed": 42,
+  "durationSeconds": 310.430914,
+  "machine": {
+    "os": "windows",
+    "arch": "amd64",
+    "numCpu": 20,
+    "goVersion": "go1.25.0",
+    "postgresVersion": "PostgreSQL 17.7 on x86_64-pc-linux-musl, compiled by gcc (Alpine 14.2.0) 14.2.0, 64-bit",
+    "sharedBuffers": "128MB",
+    "workMem": "4MB",
+    "effectiveCacheSize": "4GB",
+    "maxConnections": "100",
+    "databaseSizeBytes": 2419616915,
+    "databaseSizeHuman": "2308 MB"
+  },
+  "scenarios": [
+    {
+      "name": "single_project_50w",
+      "label": "50 并发写入者（单项目 proj-0000）",
+      "writers": 50,
+      "projectCount": 1,
+      "durationSeconds": 63.2464425,
+      "targetP95Ms": 300,
+      "totalSucceeded": 790,
+      "throughputOpsPerS": 12.490821124049784,
+      "overallP50Ms": 2978.1065,
+      "overallP95Ms": 5234.868049999999,
+      "overallP99Ms": 6220.30877,
+      "expectedConflicts": 157,
+      "deadlocks": 0,
+      "unexpectedErrors": 0,
+      "operations": [
+        {
+          "operation": "create_record",
+          "succeeded": 265,
+          "expectedConflicts": 0,
+          "deadlocks": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 3021.335,
+          "p95Ms": 5326.646399999999,
+          "p99Ms": 6133.46716,
+          "avgMs": 3400.47450188679,
+          "maxMs": 6310.136
+        },
+        {
+          "operation": "update_record",
+          "succeeded": 171,
+          "expectedConflicts": 93,
+          "deadlocks": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 2913.092,
+          "p95Ms": 5159.9125,
+          "p99Ms": 6200.981400000006,
+          "avgMs": 3238.1524152046773,
+          "maxMs": 6760.62
+        },
+        {
+          "operation": "node_transition",
+          "succeeded": 123,
+          "expectedConflicts": 64,
+          "deadlocks": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 3027.802,
+          "p95Ms": 5234.0556,
+          "p99Ms": 5944.290060000001,
+          "avgMs": 3470.906861788618,
+          "maxMs": 6281.453
+        },
+        {
+          "operation": "comment_mention",
+          "succeeded": 231,
+          "expectedConflicts": 0,
+          "deadlocks": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 2969.124,
+          "p95Ms": 5167.7845,
+          "p99Ms": 6228.1008999999995,
+          "avgMs": 3344.058519480523,
+          "maxMs": 6730.79
+        }
+      ],
+      "reconciliation": {
+        "committedWrites": 790,
+        "auditEventsDelta": 1631,
+        "outboxEventsDelta": 1631,
+        "mentionNotificationsExpected": 231,
+        "mentionNotificationsDelta": 231,
+        "automationRunsDelta": 263,
+        "automationNotificationsDelta": 65,
+        "pendingAutomationOutbox": 0,
+        "pendingChannelDeliveries": 0,
+        "pendingWebhookDeliveries": 0,
+        "drainDurationSeconds": 20.0096814,
+        "reconciled": true
+      },
+      "topLockWaits": [
+        {
+          "lockType": "tuple",
+          "mode": "AccessExclusiveLock",
+          "relation": "projects",
+          "waitEvent": "tuple",
+          "sampleCount": 15940,
+          "querySample": "SELECT p.id, p.name, p.space_id, p.template_id, p.template_revision, p.lifecycle_revision, COALESCE(p.current_config_revision, 0), m.role FROM projects p JOIN project_members m ON "
+        },
+        {
+          "lockType": "transactionid",
+          "mode": "ShareLock",
+          "relation": "",
+          "waitEvent": "transactionid",
+          "sampleCount": 367,
+          "querySample": "SELECT p.id, p.name, p.space_id, p.template_id, p.template_revision, p.lifecycle_revision, COALESCE(p.current_config_revision, 0), m.role FROM projects p JOIN project_members m ON "
+        },
+        {
+          "lockType": "",
+          "mode": "",
+          "relation": "",
+          "waitEvent": "transactionid",
+          "sampleCount": 1,
+          "querySample": "SELECT p.id, p.name, p.space_id, p.template_id, p.template_revision, p.lifecycle_revision, COALESCE(p.current_config_revision, 0), m.role FROM projects p JOIN project_members m ON "
+        }
+      ],
+      "lockSampleTicks": 369,
+      "passed": false
+    },
+    {
+      "name": "multi_project_200w",
+      "label": "200 并发写入者（分散 50 个项目）",
+      "writers": 200,
+      "projectCount": 50,
+      "durationSeconds": 60.6569464,
+      "targetP95Ms": 300,
+      "totalSucceeded": 20040,
+      "throughputOpsPerS": 330.3826056103609,
+      "overallP50Ms": 417.365,
+      "overallP95Ms": 1310.2038999999997,
+      "overallP99Ms": 1882.0636400000005,
+      "expectedConflicts": 1593,
+      "deadlocks": 0,
+      "unexpectedErrors": 0,
+      "operations": [
+        {
+          "operation": "create_record",
+          "succeeded": 5488,
+          "expectedConflicts": 0,
+          "deadlocks": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 672.2719999999999,
+          "p95Ms": 1663.30645,
+          "p99Ms": 2286.5911,
+          "avgMs": 780.5032219387765,
+          "maxMs": 3675.126
+        },
+        {
+          "operation": "update_record",
+          "succeeded": 5515,
+          "expectedConflicts": 970,
+          "deadlocks": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 315.356,
+          "p95Ms": 988.3948000000004,
+          "p99Ms": 1398.6156999999985,
+          "avgMs": 395.04439147778777,
+          "maxMs": 3171.376
+        },
+        {
+          "operation": "node_transition",
+          "succeeded": 3715,
+          "expectedConflicts": 623,
+          "deadlocks": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 402.11,
+          "p95Ms": 1099.2501999999995,
+          "p99Ms": 1575.0957600000017,
+          "avgMs": 490.051411305517,
+          "maxMs": 3430.56
+        },
+        {
+          "operation": "comment_mention",
+          "succeeded": 5322,
+          "expectedConflicts": 0,
+          "deadlocks": 0,
+          "unexpectedErrors": 0,
+          "p50Ms": 336.525,
+          "p95Ms": 1074.1389,
+          "p99Ms": 1663.9217299999993,
+          "avgMs": 428.3445011273959,
+          "maxMs": 3030.595
+        }
+      ],
+      "reconciliation": {
+        "committedWrites": 20040,
+        "auditEventsDelta": 40554,
+        "outboxEventsDelta": 40554,
+        "mentionNotificationsExpected": 5322,
+        "mentionNotificationsDelta": 5322,
+        "automationRunsDelta": 6453,
+        "automationNotificationsDelta": 1296,
+        "pendingAutomationOutbox": 0,
+        "pendingChannelDeliveries": 0,
+        "pendingWebhookDeliveries": 0,
+        "drainDurationSeconds": 151.5016228,
+        "reconciled": true
+      },
+      "topLockWaits": [
+        {
+          "lockType": "transactionid",
+          "mode": "ShareLock",
+          "relation": "",
+          "waitEvent": "transactionid",
+          "sampleCount": 2032,
+          "querySample": "SELECT p.id, p.name, p.space_id, p.template_id, p.template_revision, p.lifecycle_revision, COALESCE(p.current_config_revision, 0), m.role FROM projects p JOIN project_members m ON "
+        },
+        {
+          "lockType": "tuple",
+          "mode": "AccessExclusiveLock",
+          "relation": "projects",
+          "waitEvent": "tuple",
+          "sampleCount": 452,
+          "querySample": "SELECT p.id, p.name, p.space_id, p.template_id, p.template_revision, p.lifecycle_revision, COALESCE(p.current_config_revision, 0), m.role FROM projects p JOIN project_members m ON "
+        },
+        {
+          "lockType": "",
+          "mode": "",
+          "relation": "",
+          "waitEvent": "transactionid",
+          "sampleCount": 21,
+          "querySample": "SELECT p.id, p.name, p.space_id, p.template_id, p.template_revision, p.lifecycle_revision, COALESCE(p.current_config_revision, 0), m.role FROM projects p JOIN project_members m ON "
+        },
+        {
+          "lockType": "transactionid",
+          "mode": "ShareLock",
+          "relation": "",
+          "waitEvent": "",
+          "sampleCount": 5,
+          "querySample": "SELECT p.id, p.name, p.space_id, p.template_id, p.template_revision, p.lifecycle_revision, COALESCE(p.current_config_revision, 0), m.role FROM projects p JOIN project_members m ON "
+        },
+        {
+          "lockType": "transactionid",
+          "mode": "ShareLock",
+          "relation": "",
+          "waitEvent": "ClientRead",
+          "sampleCount": 4,
+          "querySample": "SELECT id FROM tenants WHERE id = $1 FOR SHARE"
+        },
+        {
+          "lockType": "transactionid",
+          "mode": "ShareLock",
+          "relation": "",
+          "waitEvent": "transactionid",
+          "sampleCount": 2,
+          "querySample": "SELECT i.application_id, g.authorization_id, COALESCE(p.current_config_revision, 0) FROM projects p JOIN application_project_grants g ON (g.tenant_id, g.project_id) = (p.tenant_id,"
+        },
+        {
+          "lockType": "",
+          "mode": "",
+          "relation": "",
+          "waitEvent": "tuple",
+          "sampleCount": 2,
+          "querySample": "SELECT p.id, p.name, p.space_id, p.template_id, p.template_revision, p.lifecycle_revision, COALESCE(p.current_config_revision, 0), m.role FROM projects p JOIN project_members m ON "
+        },
+        {
+          "lockType": "transactionid",
+          "mode": "ShareLock",
+          "relation": "",
+          "waitEvent": "tuple",
+          "sampleCount": 2,
+          "querySample": "SELECT p.id, p.name, p.space_id, p.template_id, p.template_revision, p.lifecycle_revision, COALESCE(p.current_config_revision, 0), m.role FROM projects p JOIN project_members m ON "
+        },
+        {
+          "lockType": "tuple",
+          "mode": "AccessExclusiveLock",
+          "relation": "projects",
+          "waitEvent": "ClientRead",
+          "sampleCount": 1,
+          "querySample": "SELECT id FROM tenants WHERE id = $1 FOR SHARE"
+        },
+        {
+          "lockType": "tuple",
+          "mode": "AccessExclusiveLock",
+          "relation": "projects",
+          "waitEvent": "",
+          "sampleCount": 1,
+          "querySample": "SELECT p.id, p.name, p.space_id, p.template_id, p.template_revision, p.lifecycle_revision, COALESCE(p.current_config_revision, 0), m.role FROM projects p JOIN project_members m ON "
+        }
+      ],
+      "lockSampleTicks": 187,
+      "passed": false
+    }
+  ]
+}

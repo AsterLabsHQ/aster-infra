@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  infra-check:
+    name: Validate Compose, acceptance scripts, and docs hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js for acceptance script syntax checks
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12'
+
+      - name: Validate Compose YAML syntax
+        run: docker compose -f compose.yaml config -q
+
+      - name: Check syntax of acceptance .mjs scripts
+        run: |
+          set -euo pipefail
+          count=0
+          for f in scripts/acceptance/*.mjs; do
+            node --check "$f"
+            count=$((count + 1))
+          done
+          echo "Validated $count acceptance .mjs scripts."
+
+      - name: Check docs hygiene (no local temporary/worktree links)
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -Path docs -Recurse -Filter '*.md')
+          $bad1 = @(Select-String -Path $files -Encoding UTF8 -Pattern '\]\((\.\./)+\.(?!github/)[a-zA-Z0-9_-][^)]*\)' -AllMatches)
+          $bad2 = @(Select-String -Path $files -Encoding UTF8 -Pattern '\]\((\.\./)+backend-(authz|arch|search|perf|import|eng|plan)/[^)]+\)' -AllMatches)
+          if ($bad1.Count -gt 0 -or $bad2.Count -gt 0) {
+            Write-Error "Found dangling temp/worktree links in docs: temp=$($bad1.Count) wt=$($bad2.Count)"
+            exit 1
+          }
+          Write-Output "Docs hygiene passed ($($files.Count) files)."
+
+  ci-gate:
+    name: CI Gate (Required Status Check)
+    needs: [infra-check]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate aggregate CI gate
+        env:
+          INFRA_RESULT: ${{ needs.infra-check.result }}
+        run: |
+          set -euo pipefail
+          if [ "$INFRA_RESULT" != "success" ]; then
+            echo "::error::infra-check failed (result='$INFRA_RESULT')"
+            exit 1
+          fi
+          echo "CI Gate passed."

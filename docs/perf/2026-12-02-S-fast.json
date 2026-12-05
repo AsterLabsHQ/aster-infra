@@ -1,0 +1,661 @@
+{
+  "generatedAt": "2026-12-01T19:29:51.8340966Z",
+  "gitCommit": "a156ec9",
+  "scale": "S",
+  "seed": 42,
+  "durationSeconds": 64.8173003,
+  "machine": {
+    "os": "windows",
+    "arch": "amd64",
+    "numCpu": 20,
+    "goVersion": "go1.25.0",
+    "postgresVersion": "PostgreSQL 17.7 on x86_64-pc-linux-musl, compiled by gcc (Alpine 14.2.0) 14.2.0, 64-bit",
+    "sharedBuffers": "128MB",
+    "workMem": "4MB",
+    "effectiveCacheSize": "4GB",
+    "maxConnections": "100",
+    "databaseSizeBytes": 191286419,
+    "databaseSizeHuman": "182 MB"
+  },
+  "rowCounts": {
+    "audit_events": 19524,
+    "automation_rules": 100,
+    "cross_project_plan_dependencies": 5,
+    "member_follower_notifications": 40000,
+    "member_notifications": 40000,
+    "metric_boards": 1,
+    "metric_charts": 15,
+    "panorama_views": 1,
+    "project_views": 1,
+    "projects": 50,
+    "record_assignees": 24236,
+    "record_comments": 49063,
+    "record_followers": 7855,
+    "record_links": 9729,
+    "record_node_attempts": 7055,
+    "records": 20000,
+    "spaces": 5,
+    "task_dependencies": 475,
+    "tasks": 4579,
+    "tenant_members": 200
+  },
+  "scenarios": [
+    {
+      "name": "project_list_page1",
+      "label": "单个项目工作项列表（第一页，默认排序）",
+      "transport": "store",
+      "targetP95Ms": 200,
+      "identities": [
+        {
+          "identity": "admin",
+          "applicable": true,
+          "iterations": 200,
+          "p50Ms": 8.0505,
+          "p95Ms": 15.863249999999958,
+          "p99Ms": 27.392109999999796,
+          "minMs": 6.534,
+          "maxMs": 78.083,
+          "avgMs": 9.497959999999994,
+          "avgRows": 50,
+          "passed": true
+        },
+        {
+          "identity": "restricted_member",
+          "applicable": true,
+          "iterations": 159,
+          "p50Ms": 9.738,
+          "p95Ms": 27.557899999999997,
+          "p99Ms": 31.288559999999976,
+          "minMs": 7.558,
+          "maxMs": 32.833,
+          "avgMs": 12.577352201257865,
+          "avgRows": 50,
+          "passed": true
+        },
+        {
+          "identity": "app",
+          "applicable": true,
+          "iterations": 190,
+          "p50Ms": 9.6425,
+          "p95Ms": 18.20829999999998,
+          "p99Ms": 21.942769999999953,
+          "minMs": 7.703,
+          "maxMs": 30.905,
+          "avgMs": 10.546405263157896,
+          "avgRows": 50,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "name": "project_query_filtered_sort_p10",
+      "label": "单项目复杂查询（3 筛选 + 自定义公式排序 + 第 10 页）",
+      "transport": "store",
+      "targetP95Ms": 300,
+      "identities": [
+        {
+          "identity": "admin",
+          "applicable": true,
+          "iterations": 25,
+          "p50Ms": 78.418,
+          "p95Ms": 95.64099999999998,
+          "p99Ms": 132.6033599999999,
+          "minMs": 71.78,
+          "maxMs": 143.862,
+          "avgMs": 82.1006,
+          "avgRows": 50,
+          "passed": true
+        },
+        {
+          "identity": "restricted_member",
+          "applicable": true,
+          "iterations": 31,
+          "p50Ms": 62.451,
+          "p95Ms": 81.73349999999999,
+          "p99Ms": 111.22489999999998,
+          "minMs": 56.712,
+          "maxMs": 121.325,
+          "avgMs": 64.93390322580645,
+          "avgRows": 50,
+          "passed": true
+        },
+        {
+          "identity": "app",
+          "applicable": true,
+          "iterations": 28,
+          "p50Ms": 64.93100000000001,
+          "p95Ms": 109.36175,
+          "p99Ms": 115.37206,
+          "minMs": 56.738,
+          "maxMs": 117.241,
+          "avgMs": 72.42342857142857,
+          "avgRows": 50,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "name": "cross_project_query_20",
+      "label": "跨项目工作项查询（20 个项目）",
+      "transport": "store",
+      "targetP95Ms": 500,
+      "identities": [
+        {
+          "identity": "admin",
+          "applicable": true,
+          "iterations": 101,
+          "p50Ms": 18.881,
+          "p95Ms": 25.444,
+          "p99Ms": 33.803,
+          "minMs": 15.253,
+          "maxMs": 47.938,
+          "avgMs": 19.840752475247516,
+          "avgRows": 50,
+          "passed": true
+        },
+        {
+          "identity": "restricted_member",
+          "applicable": true,
+          "iterations": 50,
+          "p50Ms": 34.6075,
+          "p95Ms": 73.64829999999994,
+          "p99Ms": 103.89643999999996,
+          "minMs": 29.527,
+          "maxMs": 116.266,
+          "avgMs": 40.01086,
+          "avgRows": 50,
+          "passed": true
+        },
+        {
+          "identity": "app",
+          "applicable": true,
+          "iterations": 70,
+          "p50Ms": 27.3205,
+          "p95Ms": 33.80985,
+          "p99Ms": 45.04393000000002,
+          "minMs": 24.673,
+          "maxMs": 48.151,
+          "avgMs": 28.62928571428571,
+          "avgRows": 50,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "name": "panorama_records_100",
+      "label": "全景视图记录查询（100 数据源）",
+      "transport": "store",
+      "targetP95Ms": 1000,
+      "identities": [
+        {
+          "identity": "admin",
+          "applicable": true,
+          "iterations": 49,
+          "p50Ms": 34.287,
+          "p95Ms": 76.35059999999996,
+          "p99Ms": 88.46423999999996,
+          "minMs": 28.829,
+          "maxMs": 94.17,
+          "avgMs": 41.1992448979592,
+          "avgRows": 50,
+          "passed": true
+        },
+        {
+          "identity": "restricted_member",
+          "applicable": true,
+          "iterations": 59,
+          "p50Ms": 32.521,
+          "p95Ms": 45.16109999999996,
+          "p99Ms": 59.007720000000006,
+          "minMs": 29.429,
+          "maxMs": 59.51,
+          "avgMs": 34.42257627118644,
+          "avgRows": 50,
+          "passed": true
+        },
+        {
+          "identity": "app",
+          "applicable": false,
+          "note": "member-only endpoint (N/A for app)",
+          "iterations": 0,
+          "p50Ms": 0,
+          "p95Ms": 0,
+          "p99Ms": 0,
+          "minMs": 0,
+          "maxMs": 0,
+          "avgMs": 0,
+          "avgRows": 0,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "name": "panorama_metrics_100_2d",
+      "label": "全景视图度量查询（100 数据源，二维分组）",
+      "transport": "store",
+      "targetP95Ms": 1500,
+      "identities": [
+        {
+          "identity": "admin",
+          "applicable": true,
+          "iterations": 89,
+          "p50Ms": 20.103,
+          "p95Ms": 31.789799999999993,
+          "p99Ms": 48.69400000000013,
+          "minMs": 17.463,
+          "maxMs": 73.554,
+          "avgMs": 22.49165168539325,
+          "avgRows": 12,
+          "passed": true
+        },
+        {
+          "identity": "restricted_member",
+          "applicable": true,
+          "iterations": 85,
+          "p50Ms": 22.398,
+          "p95Ms": 30.3996,
+          "p99Ms": 38.81583999999998,
+          "minMs": 19.115,
+          "maxMs": 43.015,
+          "avgMs": 23.74710588235294,
+          "avgRows": 12,
+          "passed": true
+        },
+        {
+          "identity": "app",
+          "applicable": false,
+          "note": "member-only endpoint (N/A for app)",
+          "iterations": 0,
+          "p50Ms": 0,
+          "p95Ms": 0,
+          "p99Ms": 0,
+          "minMs": 0,
+          "maxMs": 0,
+          "avgMs": 0,
+          "avgRows": 0,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "name": "project_view_charts",
+      "label": "项目视图图表查询（3 张图表，单图口径）",
+      "transport": "store",
+      "targetP95Ms": 500,
+      "identities": [
+        {
+          "identity": "admin",
+          "applicable": true,
+          "iterations": 54,
+          "p50Ms": 10.411999999999999,
+          "p95Ms": 23.29244999999999,
+          "p99Ms": 34.09856999999995,
+          "minMs": 7.363,
+          "maxMs": 76.061,
+          "avgMs": 12.343277777777775,
+          "avgRows": 19,
+          "passed": true
+        },
+        {
+          "identity": "restricted_member",
+          "applicable": true,
+          "iterations": 56,
+          "p50Ms": 10.288499999999999,
+          "p95Ms": 22.681700000000003,
+          "p99Ms": 35.76991,
+          "minMs": 7.814,
+          "maxMs": 39.457,
+          "avgMs": 12.090410714285712,
+          "avgRows": 19,
+          "passed": true
+        },
+        {
+          "identity": "app",
+          "applicable": true,
+          "iterations": 53,
+          "p50Ms": 10.152,
+          "p95Ms": 27.14569999999999,
+          "p99Ms": 49.414979999999986,
+          "minMs": 7.834,
+          "maxMs": 56.144,
+          "avgMs": 12.769201257861639,
+          "avgRows": 19,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "name": "record_detail_and_history",
+      "label": "工作项详情 + 历史第一页",
+      "transport": "store",
+      "targetP95Ms": 150,
+      "identities": [
+        {
+          "identity": "admin",
+          "applicable": true,
+          "iterations": 126,
+          "p50Ms": 13.086500000000001,
+          "p95Ms": 32.15475,
+          "p99Ms": 36.73025,
+          "minMs": 10.154,
+          "maxMs": 37.424,
+          "avgMs": 15.930587301587304,
+          "avgRows": 21,
+          "passed": true
+        },
+        {
+          "identity": "restricted_member",
+          "applicable": true,
+          "iterations": 108,
+          "p50Ms": 16.32,
+          "p95Ms": 31.18634999999999,
+          "p99Ms": 41.64741999999999,
+          "minMs": 12.314,
+          "maxMs": 46.995,
+          "avgMs": 18.60267592592591,
+          "avgRows": 21,
+          "passed": true
+        },
+        {
+          "identity": "app",
+          "applicable": true,
+          "iterations": 200,
+          "p50Ms": 8.373,
+          "p95Ms": 16.20825,
+          "p99Ms": 22.052019999999988,
+          "minMs": 5.652,
+          "maxMs": 26.11,
+          "avgMs": 9.334304999999995,
+          "avgRows": 1,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "name": "record_plan_critical_path",
+      "label": "计划表（2000 行，带关键路径）",
+      "transport": "store",
+      "targetP95Ms": 500,
+      "identities": [
+        {
+          "identity": "admin",
+          "applicable": true,
+          "iterations": 31,
+          "p50Ms": 63.547,
+          "p95Ms": 79.074,
+          "p99Ms": 85.4576,
+          "minMs": 55.462,
+          "maxMs": 86.195,
+          "avgMs": 64.99587096774195,
+          "avgRows": 503,
+          "passed": true
+        },
+        {
+          "identity": "restricted_member",
+          "applicable": true,
+          "iterations": 28,
+          "p50Ms": 70.203,
+          "p95Ms": 91.90485,
+          "p99Ms": 108.32375000000002,
+          "minMs": 62.155,
+          "maxMs": 113.717,
+          "avgMs": 72.92421428571429,
+          "avgRows": 503,
+          "passed": true
+        },
+        {
+          "identity": "app",
+          "applicable": true,
+          "iterations": 29,
+          "p50Ms": 70.554,
+          "p95Ms": 81.9508,
+          "p99Ms": 83.53064,
+          "minMs": 62.014,
+          "maxMs": 83.961,
+          "avgMs": 70.00851724137931,
+          "avgRows": 503,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "name": "my_work",
+      "label": "我的工作",
+      "transport": "store",
+      "targetP95Ms": 300,
+      "identities": [
+        {
+          "identity": "admin",
+          "applicable": true,
+          "iterations": 135,
+          "p50Ms": 10.882,
+          "p95Ms": 31.06789999999999,
+          "p99Ms": 99.32498000000001,
+          "minMs": 9.298,
+          "maxMs": 108.735,
+          "avgMs": 14.835607407407409,
+          "avgRows": 50,
+          "passed": true
+        },
+        {
+          "identity": "restricted_member",
+          "applicable": true,
+          "iterations": 15,
+          "p50Ms": 120.398,
+          "p95Ms": 205.03069999999994,
+          "p99Ms": 232.01093999999998,
+          "minMs": 107.119,
+          "maxMs": 238.756,
+          "avgMs": 136.2928666666667,
+          "avgRows": 50,
+          "passed": true
+        },
+        {
+          "identity": "app",
+          "applicable": false,
+          "note": "member-only endpoint (N/A for app)",
+          "iterations": 0,
+          "p50Ms": 0,
+          "p95Ms": 0,
+          "p99Ms": 0,
+          "minMs": 0,
+          "maxMs": 0,
+          "avgMs": 0,
+          "avgRows": 0,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "name": "notifications_page1",
+      "label": "通知列表第一页",
+      "transport": "store",
+      "targetP95Ms": 100,
+      "identities": [
+        {
+          "identity": "admin",
+          "applicable": true,
+          "iterations": 153,
+          "p50Ms": 11.231,
+          "p95Ms": 24.303400000000003,
+          "p99Ms": 34.142799999999994,
+          "minMs": 10.119,
+          "maxMs": 51.359,
+          "avgMs": 13.094281045751636,
+          "avgRows": 20,
+          "passed": true
+        },
+        {
+          "identity": "restricted_member",
+          "applicable": true,
+          "iterations": 132,
+          "p50Ms": 14.215,
+          "p95Ms": 22.07835,
+          "p99Ms": 28.240899999999996,
+          "minMs": 12.743,
+          "maxMs": 28.991,
+          "avgMs": 15.205674242424243,
+          "avgRows": 20,
+          "passed": true
+        },
+        {
+          "identity": "app",
+          "applicable": false,
+          "note": "member-only endpoint (N/A for app)",
+          "iterations": 0,
+          "p50Ms": 0,
+          "p95Ms": 0,
+          "p99Ms": 0,
+          "minMs": 0,
+          "maxMs": 0,
+          "avgMs": 0,
+          "avgRows": 0,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "name": "notifications_unread_count",
+      "label": "通知未读数",
+      "transport": "store",
+      "targetP95Ms": 30,
+      "identities": [
+        {
+          "identity": "admin",
+          "applicable": true,
+          "iterations": 200,
+          "p50Ms": 2.8275,
+          "p95Ms": 3.5742999999999996,
+          "p99Ms": 6.787469999999997,
+          "minMs": 1.611,
+          "maxMs": 12.739,
+          "avgMs": 2.9939650000000015,
+          "avgRows": 1,
+          "passed": true
+        },
+        {
+          "identity": "restricted_member",
+          "applicable": true,
+          "iterations": 200,
+          "p50Ms": 3.841,
+          "p95Ms": 7.302199999999998,
+          "p99Ms": 13.40745999999999,
+          "minMs": 2.691,
+          "maxMs": 63.961,
+          "avgMs": 4.522920000000002,
+          "avgRows": 1,
+          "passed": true
+        },
+        {
+          "identity": "app",
+          "applicable": false,
+          "note": "member-only endpoint (N/A for app)",
+          "iterations": 0,
+          "p50Ms": 0,
+          "p95Ms": 0,
+          "p99Ms": 0,
+          "minMs": 0,
+          "maxMs": 0,
+          "avgMs": 0,
+          "avgRows": 0,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "name": "http_project_list_page1",
+      "label": "[HTTP 对照] 单项目工作项列表第一页",
+      "transport": "http",
+      "targetP95Ms": 200,
+      "identities": [
+        {
+          "identity": "admin",
+          "applicable": true,
+          "iterations": 200,
+          "p50Ms": 9.151,
+          "p95Ms": 15.518849999999997,
+          "p99Ms": 20.16352999999995,
+          "minMs": 7.758,
+          "maxMs": 26.323,
+          "avgMs": 9.884860000000002,
+          "avgRows": 50,
+          "passed": true
+        },
+        {
+          "identity": "restricted_member",
+          "applicable": true,
+          "iterations": 185,
+          "p50Ms": 10.285,
+          "p95Ms": 14.1466,
+          "p99Ms": 17.656279999999995,
+          "minMs": 8.86,
+          "maxMs": 20.079,
+          "avgMs": 10.837945945945945,
+          "avgRows": 50,
+          "passed": true
+        },
+        {
+          "identity": "app",
+          "applicable": true,
+          "iterations": 179,
+          "p50Ms": 10.736,
+          "p95Ms": 13.612099999999987,
+          "p99Ms": 20.508699999999997,
+          "minMs": 9.547,
+          "maxMs": 24.03,
+          "avgMs": 11.179055865921788,
+          "avgRows": 50,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "name": "http_notifications_unread_count",
+      "label": "[HTTP 对照] 通知未读数",
+      "transport": "http",
+      "targetP95Ms": 30,
+      "identities": [
+        {
+          "identity": "admin",
+          "applicable": true,
+          "iterations": 200,
+          "p50Ms": 3.91,
+          "p95Ms": 6.980199999999997,
+          "p99Ms": 10.944729999999998,
+          "minMs": 2.7,
+          "maxMs": 11.513,
+          "avgMs": 4.346054999999996,
+          "avgRows": 1,
+          "passed": true
+        },
+        {
+          "identity": "restricted_member",
+          "applicable": true,
+          "iterations": 200,
+          "p50Ms": 4.348,
+          "p95Ms": 5.9473499999999975,
+          "p99Ms": 17.121540000000003,
+          "minMs": 3.616,
+          "maxMs": 23.637,
+          "avgMs": 4.7736849999999995,
+          "avgRows": 1,
+          "passed": true
+        },
+        {
+          "identity": "app",
+          "applicable": false,
+          "note": "member-only endpoint (N/A for app)",
+          "iterations": 0,
+          "p50Ms": 0,
+          "p95Ms": 0,
+          "p99Ms": 0,
+          "minMs": 0,
+          "maxMs": 0,
+          "avgMs": 0,
+          "avgRows": 0,
+          "passed": true
+        }
+      ]
+    }
+  ]
+}

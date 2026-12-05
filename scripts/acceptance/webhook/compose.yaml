@@ -1,0 +1,125 @@
+x-ones: &ones
+  image: alpine:latest
+  pull_policy: never
+  entrypoint:
+    - /bin/sh
+    - -ec
+    - 'cp /fixture/ones /tmp/ones && chmod 0755 /tmp/ones && exec /tmp/ones "$$@"'
+    - ones
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  networks: [fixture]
+
+x-ones-binary: &ones-binary
+  type: bind
+  source: ${ONES_WEBHOOK_FIXTURE_DIR:?}/ones
+  target: /fixture/ones
+  read_only: true
+
+x-ca-file: &ca-file
+  type: bind
+  source: ${ONES_WEBHOOK_FIXTURE_DIR:?}/tls/ca.pem
+  target: /fixture/ca.pem
+  read_only: true
+
+x-fixture-binary: &fixture-binary
+  type: bind
+  source: ${ONES_WEBHOOK_FIXTURE_DIR:?}/webhook-fixture
+  target: /fixture/webhook-fixture
+  read_only: true
+
+x-fixture-command: &fixture-command
+  - /bin/sh
+  - -ec
+  - 'cp /fixture/webhook-fixture /tmp/webhook-fixture && chmod 0755 /tmp/webhook-fixture && exec "$$@"'
+  - webhook-fixture
+
+services:
+  database:
+    image: postgres:17-alpine
+    pull_policy: never
+    environment:
+      POSTGRES_USER: ones
+      POSTGRES_DB: ${ONES_WEBHOOK_FIXTURE_DATABASE:?}
+      POSTGRES_PASSWORD: ${ONES_WEBHOOK_FIXTURE_OWNER_PASSWORD:?}
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 1s
+      timeout: 3s
+      retries: 40
+    volumes:
+      - data:/var/lib/postgresql/data
+    networks: [fixture]
+  migration:
+    <<: *ones
+    environment:
+      ONES_DATABASE_URL: ${ONES_WEBHOOK_FIXTURE_OWNER_DSN:?}
+      ONES_MIGRATION_TIMEOUT: 90s
+    volumes: [*ones-binary]
+  receiver:
+    image: alpine:latest
+    pull_policy: never
+    entrypoint: *fixture-command
+    command: [/tmp/webhook-fixture, receiver, /fixture/tls]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    environment:
+      ONES_WEBHOOK_FIXTURE_API_TOKEN: ${ONES_WEBHOOK_FIXTURE_API_TOKEN:?}
+    volumes:
+      - *fixture-binary
+      - type: bind
+        source: ${ONES_WEBHOOK_FIXTURE_DIR:?}/tls
+        target: /fixture/tls
+        read_only: true
+    networks:
+      fixture:
+        ipv4_address: ${ONES_WEBHOOK_FIXTURE_RECEIVER_IP:?}
+        aliases: [receiver.webhook.test]
+  api:
+    <<: *ones
+    command: [serve]
+    environment:
+      ONES_DATABASE_URL: ${ONES_WEBHOOK_FIXTURE_RUNTIME_DSN:?}
+      ONES_HTTP_ADDR: 0.0.0.0:8080
+      ONES_WEBHOOK_SIGNING_KEY: ${ONES_WEBHOOK_FIXTURE_SIGNING_KEY:?}
+      SSL_CERT_FILE: /fixture/ca.pem
+    volumes: [*ones-binary, *ca-file]
+  worker:
+    <<: *ones
+    command: [deliver-events]
+    environment:
+      ONES_DATABASE_URL: ${ONES_WEBHOOK_FIXTURE_RUNTIME_DSN:?}
+      ONES_WEBHOOK_SIGNING_KEY: ${ONES_WEBHOOK_FIXTURE_SIGNING_KEY:?}
+      SSL_CERT_FILE: /fixture/ca.pem
+    volumes: [*ones-binary, *ca-file]
+  exercise:
+    image: alpine:latest
+    pull_policy: never
+    entrypoint: *fixture-command
+    command: [sleep, "600"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      ONES_WEBHOOK_FIXTURE_API_URL: http://api:8080
+      ONES_WEBHOOK_FIXTURE_RECEIVER_URL: https://receiver.webhook.test/events
+      ONES_WEBHOOK_FIXTURE_RECEIVER_CONTROL_URL: http://receiver:8081
+      ONES_WEBHOOK_FIXTURE_API_TOKEN: ${ONES_WEBHOOK_FIXTURE_API_TOKEN:?}
+    volumes: [*fixture-binary]
+    networks: [fixture]
+
+networks:
+  fixture:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+    ipam:
+      config:
+        - subnet: ${ONES_WEBHOOK_FIXTURE_SUBNET:?}
+          ip_range: ${ONES_WEBHOOK_FIXTURE_DYNAMIC_RANGE:?}
+          gateway: ${ONES_WEBHOOK_FIXTURE_GATEWAY:?}
+
+volumes:
+  data:

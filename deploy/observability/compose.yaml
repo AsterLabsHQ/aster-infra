@@ -1,0 +1,48 @@
+services:
+  collector-state-init:
+    image: busybox:1.37.0
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - collector_state:/state
+    command: [sh, -ec, "chmod 0700 /state && chown 10001:10001 /state"]
+
+  collector:
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: [--config=/etc/otelcol-contrib/ones.yaml]
+    depends_on:
+      collector-state-init:
+        condition: service_completed_successfully
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: '10m'
+        max-file: '3'
+    environment:
+      ONES_OTLP_LOGS_ENDPOINT: ${ONES_OTLP_LOGS_ENDPOINT:?Set ONES_OTLP_LOGS_ENDPOINT to a full OTLP/HTTP logs URL}
+    volumes:
+      - type: bind
+        source: ./collector.yaml
+        target: /etc/otelcol-contrib/ones.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ONES_LOG_DIR:?Set ONES_LOG_DIR to the existing host log directory}
+        target: /var/log/ones
+        read_only: true
+        bind:
+          create_host_path: false
+      - collector_state:/var/lib/ones-otel
+
+volumes:
+  collector_state:
