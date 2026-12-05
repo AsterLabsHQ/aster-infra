@@ -1,0 +1,30 @@
+{
+  "folders": [
+    {
+      "name": "aster-server (Go Backend)",
+      "path": "aster-server"
+    },
+    {
+      "name": "aster-web (React Web)",
+      "path": "aster-web"
+    },
+    {
+      "name": "aster-infra (Compose & Docs)",
+      "path": "aster-infra"
+    }
+  ],
+  "settings": {
+    "files.eol": "\n",
+    "files.encoding": "utf8",
+    "files.insertFinalNewline": true,
+    "editor.formatOnSave": true,
+    "go.toolsManagement.autoUpdate": false,
+    "go.lintTool": "staticcheck",
+    "typescript.tsdk": "aster-web/node_modules/typescript/lib",
+    "search.exclude": {
+      "**/.tools-bin": true,
+      "**/node_modules": true,
+      "**/dist": true
+    }
+  }
+}

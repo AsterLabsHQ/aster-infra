@@ -45,6 +45,32 @@ services:
     volumes:
       - ones_kafka:/var/lib/kafka/data
 
+  aster-server:
+    profiles: [fullstack]
+    build:
+      context: ../aster-server
+      dockerfile: deploy/docker/backend.Dockerfile
+    environment:
+      ONES_DATABASE_URL: ${ONES_DATABASE_URL:-postgres://ones:ones_local@postgres:5432/ones?sslmode=disable}
+      ONES_HTTP_ADDR: ":8080"
+    ports:
+      - "127.0.0.1:${ASTER_SERVER_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  aster-web:
+    profiles: [fullstack]
+    build:
+      context: ../aster-web
+      dockerfile: Dockerfile
+    environment:
+      ASTER_API_UPSTREAM: http://aster-server:8080
+    ports:
+      - "127.0.0.1:${ASTER_WEB_PORT:-5173}:8080"
+    depends_on:
+      - aster-server
+
 volumes:
   ones_postgres:
   ones_kafka:
