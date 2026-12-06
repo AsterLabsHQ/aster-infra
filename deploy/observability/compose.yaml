@@ -29,6 +29,8 @@ services:
         max-file: '3'
     environment:
       ONES_OTLP_LOGS_ENDPOINT: ${ONES_OTLP_LOGS_ENDPOINT:?Set ONES_OTLP_LOGS_ENDPOINT to a full OTLP/HTTP logs URL}
+      ONES_OTLP_METRICS_ENDPOINT: ${ONES_OTLP_METRICS_ENDPOINT:-https://127.0.0.1:4318/v1/metrics}
+      ONES_OTLP_TRACES_ENDPOINT: ${ONES_OTLP_TRACES_ENDPOINT:-https://127.0.0.1:4318/v1/traces}
     volumes:
       - type: bind
         source: ./collector.yaml

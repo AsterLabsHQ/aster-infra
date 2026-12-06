@@ -12,6 +12,12 @@ extensions:
     max_size: 536870912
 
 receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
   filelog/ones:
     include: ['/var/log/ones/*.jsonl', '/var/log/ones/*.jsonl.[0-9]*']
     exclude: ['/var/log/ones/*.gz']
@@ -58,6 +64,9 @@ processors:
     check_interval: 1s
     limit_mib: 128
     spike_limit_mib: 32
+  batch:
+    send_batch_size: 1024
+    timeout: 5s
   transform/ones_event:
     error_mode: ignore
     log_statements:
@@ -81,6 +90,28 @@ exporters:
       initial_interval: 1s
       max_interval: 30s
       max_elapsed_time: 0s
+  otlp_http/ones_metrics:
+    metrics_endpoint: ${env:ONES_OTLP_METRICS_ENDPOINT}
+    tls:
+      insecure: false
+      insecure_skip_verify: false
+    timeout: 10s
+    retry_on_failure:
+      enabled: true
+      initial_interval: 1s
+      max_interval: 30s
+      max_elapsed_time: 5m
+  otlp_http/ones_traces:
+    traces_endpoint: ${env:ONES_OTLP_TRACES_ENDPOINT}
+    tls:
+      insecure: false
+      insecure_skip_verify: false
+    timeout: 10s
+    retry_on_failure:
+      enabled: true
+      initial_interval: 1s
+      max_interval: 30s
+      max_elapsed_time: 5m
 
 service:
   extensions: [file_storage/checkpoints, file_storage/queue]
@@ -97,6 +128,14 @@ service:
                 port: 8888
   pipelines:
     logs:
-      receivers: [filelog/ones]
+      receivers: [filelog/ones, otlp]
       processors: [memory_limiter, transform/ones_event]
       exporters: [otlp_http/ones]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp_http/ones_metrics]
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp_http/ones_traces]

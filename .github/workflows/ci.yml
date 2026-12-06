@@ -27,7 +27,10 @@ jobs:
           node-version: '22.12'
 
       - name: Validate Compose YAML syntax
-        run: docker compose -f compose.yaml config -q
+        run: |
+          docker compose -f compose.yaml config -q
+          docker compose -f compose.yaml --profile observability config -q
+          docker compose -f compose.yaml --profile fullstack --profile event-bus --profile observability config -q
 
       - name: Check syntax of acceptance .mjs scripts
         run: |
