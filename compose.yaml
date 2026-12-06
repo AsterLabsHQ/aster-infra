@@ -53,6 +53,10 @@ services:
     environment:
       ONES_DATABASE_URL: ${ONES_DATABASE_URL:-postgres://ones:ones_local@postgres:5432/ones?sslmode=disable}
       ONES_HTTP_ADDR: ":8080"
+      ONES_OTEL_ENABLED: ${ONES_OTEL_ENABLED:-false}
+      ONES_OTEL_SERVICE_NAME: ${ONES_OTEL_SERVICE_NAME:-ones}
+      ONES_OTEL_EXPORTER_OTLP_ENDPOINT: ${ONES_OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
+      ONES_OTEL_INSECURE: ${ONES_OTEL_INSECURE:-true}
     ports:
       - "127.0.0.1:${ASTER_SERVER_PORT:-8080}:8080"
     depends_on:
@@ -71,6 +75,44 @@ services:
     depends_on:
       - aster-server
 
+  otel-collector-state-init:
+    image: busybox:1.37.0
+    profiles: [observability]
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ones_otel_state:/state
+    command: [sh, -ec, "chmod 0700 /state && chown 10001:10001 /state"]
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    profiles: [observability]
+    command: [--config=/etc/otelcol-contrib/ones.yaml]
+    depends_on:
+      otel-collector-state-init:
+        condition: service_completed_successfully
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:${ONES_OTEL_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:${ONES_OTEL_HTTP_PORT:-4318}:4318"
+    environment:
+      ONES_OTLP_LOGS_ENDPOINT: ${ONES_OTLP_LOGS_ENDPOINT:-https://127.0.0.1:4318/v1/logs}
+      ONES_OTLP_METRICS_ENDPOINT: ${ONES_OTLP_METRICS_ENDPOINT:-https://127.0.0.1:4318/v1/metrics}
+      ONES_OTLP_TRACES_ENDPOINT: ${ONES_OTLP_TRACES_ENDPOINT:-https://127.0.0.1:4318/v1/traces}
+    volumes:
+      - ./deploy/observability/collector.yaml:/etc/otelcol-contrib/ones.yaml:ro
+      - ones_otel_state:/var/lib/ones-otel
+      - ones_otel_logs:/var/log/ones:ro
+
 volumes:
   ones_postgres:
   ones_kafka:
+  ones_otel_state:
+  ones_otel_logs:
