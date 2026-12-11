@@ -6,7 +6,7 @@ Cross-repository infrastructure, local/production Docker Compose topology, obser
 
 - `compose.yaml` — Multi-service local development stack (PostgreSQL 17, Kafka, observability, backend/frontend wiring)
 - `deploy/` — Dockerfiles, PostgreSQL runtime role provisioning (`deploy/postgres/provision-runtime.sql`), and OpenTelemetry collector configs (`deploy/observability/`)
-- `scripts/acceptance/` — End-to-end acceptance suite (Keycloak OIDC, Webhook recovery, event relay, and browser workflows)
+- `scripts/acceptance/` — End-to-end acceptance suite (Webhook recovery, event relay, and browser workflows)
 - `docs/` — Product requirements, technical design, delivery & foundation hardening plans, progress records, and archived performance evidence (`docs/perf/`)
 
 > Note: Frozen domain inventories and `table-ownership.yaml` live exclusively in [`AsterLabsHQ/aster-server/docs/arch/`](https://github.com/AsterLabsHQ/aster-server/tree/master/docs/arch).
