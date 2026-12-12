@@ -1,0 +1,56 @@
+#!/usr/bin/python3
+"""Test-only OCI entrypoint. The launcher treats this as an untrusted parser."""
+import os
+import socket
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+recipe, = sys.argv[1:]
+source = Path("/input/source")
+out = Path("/output/preview")
+assert os.geteuid() == 65532
+assert list(source.parent.iterdir()) == [source]
+assert not list(out.parent.iterdir())
+assert not Path("/run/docker.sock").exists()
+assert not Path("/etc/aster-media").exists()
+assert not Path("/var/lib/aster-media").exists()
+assert not Path("/tmp/other-attempt").exists()
+assert not os.access(source, os.W_OK)
+assert not os.access("/", os.W_OK)
+
+if recipe == "isolation":
+    interfaces = Path("/proc/net/dev").read_text().splitlines()[2:]
+    assert all(line.split(":")[0].strip() == "lo" for line in interfaces if line.strip())
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock.connect(("192.0.2.1", 443))
+        except OSError:
+            pass
+        else:
+            sys.exit("unexpected route")
+    Path("/tmp/other-attempt").write_bytes(source.read_bytes())
+    out.write_bytes(source.read_bytes())
+elif recipe == "hold":
+    out.write_bytes(b"not sealed")
+    time.sleep(180)
+elif recipe == "overspend":
+    out.write_bytes(bytes(4 * 1024 * 1024))
+elif recipe == "malformed":
+    subprocess.run(["/usr/bin/ffprobe", "-v", "error", str(source)], check=True)
+    out.write_bytes(b"unexpected")
+elif recipe == "image":
+    png = source.read_bytes()
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = struct.unpack(">II", png[16:24])
+    if width * height > 40_000_000:
+        sys.exit("dimensions")
+    subprocess.run(["/usr/bin/ffprobe", "-v", "error", str(source)], check=True)
+    subprocess.run(["/usr/bin/ffmpeg", "-v", "error", "-threads", "1", "-i", str(source),
+                    "-frames:v", "1", "-threads", "1", "-f", "rawvideo", str(out)], check=True)
+elif recipe == "unsafe":
+    out.symlink_to("/etc/passwd")
+else:
+    sys.exit("unknown recipe")
