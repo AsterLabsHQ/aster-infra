@@ -64,7 +64,7 @@ func (n mediaNode) Clean(dir string) error {
 	if filepath.Dir(dir) != workDir || !attemptPattern.MatchString(filepath.Base(dir)) {
 		return errors.New("invalid attempt directory")
 	}
-	if err := n.CleanupGroup(filepath.Base(dir)); err != nil {
+	if err := n.CleanupState(dir); err != nil {
 		return err
 	}
 	if err := syscall.Unmount(filepath.Join(dir, "output"), 0); err != nil &&

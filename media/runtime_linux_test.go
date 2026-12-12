@@ -206,3 +206,60 @@ func TestRuntimeGroupOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNullNetMountIsExact(t *testing.T) {
+	state := filepath.Join(workDir, strings.Repeat("a", 32), "state")
+	line := "80 42 0:4 net:[4026532670] " + state + "/null-netns rw shared:12 - nsfs nsfs rw\n"
+	other := strings.Replace(line, state, state+"-other", 1)
+	if found, err := nullNetMount(state, other); err != nil || found {
+		t.Fatalf("matched unrelated namespace: %v %v", found, err)
+	}
+	if found, err := nullNetMount(state, other+line); err != nil || !found {
+		t.Fatalf("missed namespace: %v %v", found, err)
+	}
+	for _, bad := range []string{
+		line + line,
+		strings.Replace(line, "/null-netns", "", 1),
+		strings.Replace(line, "/null-netns", "/other", 1),
+		strings.Replace(line, "- nsfs", "- tmpfs", 1),
+	} {
+		if _, err := nullNetMount(state, bad); err == nil {
+			t.Fatal("unexpected mount accepted", bad)
+		}
+	}
+}
+
+func TestRuntimeStateCleanupIsPrivateAndIdempotent(t *testing.T) {
+	dir, unrelated := t.TempDir(), t.TempDir()
+	state := filepath.Join(dir, "state")
+	marker := filepath.Join(unrelated, "keep")
+	if err := os.WriteFile(marker, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(unrelated, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeRuntimeState(dir); err == nil {
+		t.Fatal("followed substituted state directory")
+	}
+	if err := os.Remove(state); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(unrelated, filepath.Join(state, "null-netns")); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := removeRuntimeState(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Lstat(state); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("state remains", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("removed unrelated file", err)
+	}
+}

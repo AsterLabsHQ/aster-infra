@@ -13,7 +13,9 @@ sudo apt-get install -y --no-install-recommends skopeo umoci python3 ffmpeg ca-c
 digest=$(sudo bash test/rootfs.sh)
 [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
 rootfs=/var/lib/aster-media/images/$digest/rootfs
-sudo bash test/containerd.sh "$rootfs"
+# Exercise both paths even if the shim fails. Both are required.
+shim=0
+sudo bash test/containerd.sh "$rootfs" || shim=$?
 
 # A private coordinator CA, one authorized client, and a sibling SAN that must fail.
 cd "$tmp"
@@ -41,3 +43,7 @@ sudo install -m 0644 aster-media.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl start aster-media.service
 python3 test/acceptance.py "$tmp"
+if ((shim != 0)); then
+  echo "::error::containerd + runsc verification failed"
+  exit "$shim"
+fi

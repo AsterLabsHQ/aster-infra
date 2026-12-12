@@ -16,12 +16,23 @@ cleanup() {
   local status=$?
   if [[ -n $daemon ]]; then
     if ((status != 0)); then
-      cat "$tmp/daemon.log" >&2
-      timeout 5 "${ctr[@]}" tasks delete --force "$id" || true
-      timeout 5 "${ctr[@]}" containers delete "$id" || true
+      echo "containerd probe failed (status $status)" >&2
+      if [[ -f $tmp/result/guest.log ]]; then
+        cat "$tmp/result/guest.log" >&2
+      else
+        echo "No guest.log produced" >&2
+      fi
+      tail -n 30 "$tmp/daemon.log" >&2
+      timeout 5 "${ctr[@]}" tasks delete --force "$id" 2>/dev/null || true
+      timeout 5 "${ctr[@]}" containers delete "$id" 2>/dev/null || true
     fi
     kill "$daemon" 2>/dev/null || true
     wait "$daemon" || true
+  fi
+  # runsc caches a namespace bind mount even after the final sandbox exits.
+  local netns="$tmp/runsc/$id/null-netns"
+  if mountpoint -q "$netns"; then
+    umount -- "$netns"
   fi
   rm -rf -- "$tmp"
   exit "$status"
@@ -56,6 +67,8 @@ root = "$tmp/runsc"
 [runsc_config]
   network = "none"
   platform = "systrap"
+  directfs = "false"
+  overlay2 = "none"
 EOF
 
 "$tmp/bin/containerd" --config "$tmp/daemon.toml" >daemon.log 2>&1 &
@@ -66,7 +79,16 @@ for _ in {1..100}; do
   sleep 0.1
 done
 timeout 10 "${ctr[@]}" version
-timeout --kill-after=5 60 "${ctr[@]}" run --rm --runtime io.containerd.runsc.v1 \
+# A short-lived init can exit before the shim forwards stdout. Write the
+# kernel's boot log to a fresh bind mount and force the syslog syscall.
+mkdir result
+timeout --kill-after=5 60 "${ctr[@]}" run --rm --null-io --runtime io.containerd.runsc.v1 \
+  --mount "type=bind,src=$tmp/result,dst=/output,options=bind:rw:nosuid:nodev:noexec" \
   --runtime-config-path "$tmp/shim.toml" --read-only --rootfs "$rootfs" "$id" \
-  /bin/sh -ec 'PATH=/usr/bin:/bin:/usr/sbin:/sbin; exec dmesg' >guest.log
-grep -F 'Starting gVisor...' guest.log
+  /bin/sh -ec '
+    exec >/output/guest.log 2>&1
+    /usr/bin/uname -a
+    exec /usr/bin/dmesg --syslog
+  '
+grep -Fq 'Starting gVisor...' result/guest.log
+cat result/guest.log

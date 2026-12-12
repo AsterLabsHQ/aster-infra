@@ -85,6 +85,70 @@ func (s sandbox) CleanupGroup(id string) error {
 	return removeGroup(path)
 }
 
+// CleanupState is shared by normal completion, cancellation and restart.
+// Never unmount a live sandbox's namespace or follow a substituted path.
+func (s sandbox) CleanupState(dir string) error {
+	if filepath.Clean(dir) != dir || filepath.Dir(dir) != workDir {
+		return errors.New("invalid media state directory")
+	}
+	if err := s.CleanupGroup(filepath.Base(dir)); err != nil {
+		return err
+	}
+	return removeRuntimeState(dir)
+}
+
+// runsc can pin its empty network namespace even after the last task exits.
+// Only this exact nsfs file belongs to us. A busy mount keeps the slot held.
+func removeRuntimeState(dir string) error {
+	state := filepath.Join(dir, "state")
+	for _, path := range []string{dir, state} {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return errors.New("unsafe media state path")
+		}
+	}
+	mounts, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return err
+	}
+	mounted, err := nullNetMount(state, string(mounts))
+	if err != nil {
+		return err
+	}
+	if mounted {
+		const umountNoFollow = 8 // Linux UMOUNT_NOFOLLOW
+		err := syscall.Unmount(filepath.Join(state, "null-netns"), umountNoFollow)
+		if err != nil && !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.EINVAL) {
+			return err
+		}
+	}
+	return os.RemoveAll(state)
+}
+
+// The configured workDir and validated attempt IDs never need mountinfo
+// escaping. Reject unexpected mounts before recursively removing state files.
+func nullNetMount(state, mounts string) (bool, error) {
+	found := false
+	for line := range strings.SplitSeq(mounts, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 || (fields[4] != state && !strings.HasPrefix(fields[4], state+"/")) {
+			continue
+		}
+		_, fs, ok := strings.Cut(line, " - ")
+		if found || fields[4] != state+"/null-netns" || !ok || !strings.HasPrefix(fs, "nsfs ") {
+			return false, errors.New("unexpected mount in media runtime state")
+		}
+		found = true
+	}
+	return found, nil
+}
+
 func (s sandbox) checkParent() error {
 	if !filepath.IsAbs(s.Cgroup) || filepath.Clean(s.Cgroup) != s.Cgroup {
 		return errors.New("expected an absolute cgroup path")
@@ -122,7 +186,7 @@ func (s sandbox) Run(ctx context.Context, dir, rootfs, recipeID string) error {
 		return err
 	}
 	id := filepath.Base(dir)
-	if !attemptPattern.MatchString(id) || !recipePattern.MatchString(recipeID) {
+	if dir != filepath.Join(workDir, id) || !attemptPattern.MatchString(id) || !recipePattern.MatchString(recipeID) {
 		return errors.New("invalid media attempt or recipe")
 	}
 	if err := s.checkParent(); err != nil {
@@ -135,10 +199,8 @@ func (s sandbox) Run(ctx context.Context, dir, rootfs, recipeID string) error {
 	if err := os.Mkdir(state, 0700); err != nil {
 		return err
 	}
-	// Foreground runsc run destroys its container on return. After a kill,
-	// remove remaining bookkeeping files in this attempt's private root.
 	err := s.execute(ctx, mediaGroupPrefix+id, dir, "--root="+state, "run", id)
-	return errors.Join(err, os.RemoveAll(state))
+	return errors.Join(err, s.CleanupState(dir))
 }
 
 // dir is a private, root-owned attempt directory. rootfs is the provisioned,

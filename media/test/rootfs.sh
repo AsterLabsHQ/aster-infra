@@ -9,8 +9,31 @@ source "$here/../prepare-rootfs.sh"
 work=$(mktemp -d /tmp/aster-media-fixture.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 
+expect_refused() {
+    if bash -euc 'source "$1"; install_rootfs "$2" "$3"' _ \
+        "$here/../prepare-rootfs.sh" "oci:$work/unsafe:media" "$1" >"$work/refusal" 2>&1 ||
+        ! grep -Fq "$2" "$work/refusal" || [[ -e /var/lib/aster-media/images/$1 ]]; then
+        cat "$work/refusal" >&2
+        echo "unexpected outcome for $2" >&2
+        exit 1
+    fi
+}
+
 {
     umask 022
+    mkdir "$work/bad-tree" "$work/canary"
+    ln -s "$work/canary" "$work/bad-tree/input"
+    install -D -m 0755 "$here/aster-media" "$work/bad-tree/usr/local/bin/aster-media"
+    umoci init --layout "$work/unsafe"
+    umoci new --image "$work/unsafe:media"
+    tar -C "$work/bad-tree" -cf "$work/bad.tar" .
+    umoci raw add-layer --image "$work/unsafe:media" "$work/bad.tar"
+    wrong=$(printf '%064d' 0)
+    unsafe=$(skopeo inspect --raw "oci:$work/unsafe:media" | sha256sum | cut -d' ' -f1)
+    expect_refused "$wrong" "expected the pinned platform manifest"
+    expect_refused "$unsafe" "expected real directory"
+    [[ $(stat -c %a "$work/canary") == 755 ]]
+
     mkdir "$work/tree"
     python3 -I - "$work/tree" <<'PY'
 import re, shutil, subprocess, sys, sysconfig
@@ -57,5 +80,12 @@ PY
     umoci raw add-layer --image "$layout:media" "$work/layer.tar"
     digest=$(skopeo inspect --raw "oci:$layout:media" | sha256sum | cut -d' ' -f1)
     install_rootfs "oci:$layout:media" "$digest"
+    root=/var/lib/aster-media/images/$digest/rootfs
+    [[ -x $root/usr/local/bin/aster-media ]]
+    for dir in input output tmp dev proc sys; do
+        [[ -d $root/$dir && ! -L $root/$dir ]]
+    done
+    insecure=$(find "$root" \( ! -uid 0 -o ! -gid 0 -o \( ! -type l -perm /6022 \) \) -print -quit)
+    [[ -z $insecure ]]
 } >&2
 printf '%s\n' "$digest"

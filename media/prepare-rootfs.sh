@@ -65,7 +65,9 @@ PY
     # Give the extractor only its trusted executable, runtime libraries and OCI blobs.
     # The private staging parent is inaccessible even to other processes of uid 65534.
     cp --parents /usr/bin/umoci "$jail"
-    ldd /usr/bin/umoci | awk '{for (i=1; i<=NF; i++) if ($i ~ /^\//) print $i}' |
+    local libraries
+    libraries=$(ldd /usr/bin/umoci 2>&1) || [[ $libraries == *"not a dynamic executable"* ]]
+    awk '{for (i=1; i<=NF; i++) if ($i ~ /^\//) print $i}' <<<"$libraries" |
         while read -r lib; do cp -L --parents "$lib" "$jail"; done
     chmod -R a+rX "$jail"
     install -d -m 0700 -o 65534 -g 65534 "$jail/scratch"
@@ -86,7 +88,10 @@ real_dir(stage)
 real_dir(root)
 for name in ("input", "output", "tmp", "dev", "proc", "sys"):
     p = root / name
-    p.mkdir(exist_ok=True)
+    try:
+        p.mkdir()
+    except FileExistsError:
+        pass
     real_dir(p)
 for name in ("usr", "usr/local", "usr/local/bin"):
     real_dir(root / name)
