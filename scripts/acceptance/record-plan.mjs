@@ -19,6 +19,25 @@ const fs = predecessorId => ({ predecessorId, kind: 'finish_to_start' })
 const ff = predecessorId => ({ predecessorId, kind: 'finish_to_finish' })
 const scheduled = (edge, scheduleLinked = true) => ({ ...edge, scheduleLinked })
 
+// A changed schedule input refreshes the proof on every activity in the plan.
+function assertOnlyScheduleRevisionChanged(current, previous) {
+  assert.match(previous.scheduleRevision, /^[a-f0-9]{64}$/)
+  assert.match(current.scheduleRevision, /^[a-f0-9]{64}$/)
+  assert.notEqual(current.scheduleRevision, previous.scheduleRevision)
+  assert.deepEqual(current, { ...previous, scheduleRevision: current.scheduleRevision })
+}
+
+function assertRowsAfterScheduleChange(current, previous) {
+  assert.equal(current.length, previous.length)
+  for (const [i, row] of previous.entries()) {
+    if (row.kind === 'node' || row.kind === 'task') {
+      assertOnlyScheduleRevisionChanged(current[i], row)
+    } else {
+      assert.deepEqual(current[i], row)
+    }
+  }
+}
+
 await run(await startPilot('record-plan'))
 
 async function run({ suffix, api, actors }) {
@@ -868,7 +887,7 @@ async function verifyBatchSchedule({ api, actors, projectPath, recordPath, conce
   assert.deepEqual(overridden.dateRules, [{
     sourceRowId: nodeKey('prepare'), sourceDate: 'start', targetRowId: buildKey, targetDate: 'start', offsetWorkdays: 3,
   }])
-  assert.deepEqual(overridden.rows, committed.rows)
+  assertRowsAfterScheduleChange(overridden.rows, committed.rows)
   const oldHash = await api('POST', applyPath, { ...input, previewHash: unchanged.previewHash }, { status: 409 })
   assert.equal(oldHash.code, 'stale_record_plan_schedule_preview')
   const overriddenPreview = await api('POST', previewPath, input)
@@ -941,8 +960,8 @@ async function verifyActivityScheduleChange({ api, planPath, getPlan, root, buil
   await api('POST', applyPath, { ...forward, previewHash: proposed.previewHash })
   const moved = await getPlan()
   assert.notEqual(moved.settings.revision, initial.settings.revision)
-  assert.deepEqual(rows(moved).get(buildKey), rows(initial).get(buildKey))
-  assert.deepEqual(rows(moved).get(prepareKey), rows(initial).get(prepareKey))
+  assertOnlyScheduleRevisionChanged(rows(moved).get(buildKey), rows(initial).get(buildKey))
+  assertOnlyScheduleRevisionChanged(rows(moved).get(prepareKey), rows(initial).get(prepareKey))
   assert.equal(rows(moved).get(reviewKey).schedule.dueDate, '2026-12-14')
   const stale = await api('POST', applyPath, { ...forward, previewHash: proposed.previewHash }, { status: 409 })
   assert.equal(stale.code, 'stale_record_plan_schedule_preview')
@@ -954,7 +973,7 @@ async function verifyActivityScheduleChange({ api, planPath, getPlan, root, buil
   const applied = await api('POST', applyPath, { ...backward, previewHash: reversed.previewHash })
   assert.equal(applied.changedCount, 3)
   const restored = await getPlan()
-  assert.deepEqual(rows(restored).get(buildKey), rows(initial).get(buildKey))
+  assertOnlyScheduleRevisionChanged(rows(restored).get(buildKey), rows(initial).get(buildKey))
   assert.deepEqual(rows(restored).get(reviewKey).schedule, rows(initial).get(reviewKey).schedule)
 }
 
@@ -993,13 +1012,13 @@ async function verifyScheduleKeepAndUndo({ api, member, projectPath, planPath, g
   const receipt = await api('POST', applyPath, { ...keptProposal, previewHash: kept.previewHash })
   const applied = await getPlan()
   assert.equal(rows(applied).get(publishKey).schedule.startDate, '2026-12-14')
-  assert.deepEqual(rows(applied).get(reviewKey), rows(initial).get(reviewKey))
+  assertOnlyScheduleRevisionChanged(rows(applied).get(reviewKey), rows(initial).get(reviewKey))
   const restored = await api('POST', planPath + '/schedule:undo', { applicationId: receipt.applicationId })
   assert.equal(restored.planRevision, receipt.planRevision + 1)
   const undone = await getPlan()
   assert.notEqual(undone.settings.revision, applied.settings.revision)
   assert.deepEqual(undone.settings.nodeSchedules, initial.settings.nodeSchedules)
-  assert.deepEqual(undone.rows, initial.rows)
+  assertRowsAfterScheduleChange(undone.rows, initial.rows)
 
   const locked = await api('POST', projectPath + '/records', {
     ownerId: root.id, title: '只读交付确认', typeId: 'locked-task',
@@ -1041,9 +1060,11 @@ async function verifyDirectScheduleDraft({ api, actors, projectPath, recordPath 
   const taskKey = (record) => 'record:' + record.id
   const rowFor = (plan, id) => plan.rows.find((row) => row.id === id)
   const previewPath = planPath + '/schedule:preview'
-  const edits = (rowId, schedule, expectedRecordRevision, expectedPlanRevision) => ({
-    direction: 'forward', change: { rowId, schedule, expectedRecordRevision, expectedPlanRevision },
-  })
+  const edits = (plan, rowId, schedule) => {
+    const expectedScheduleRevision = rowFor(plan, rowId).scheduleRevision
+    assert.match(expectedScheduleRevision, /^[a-f0-9]{64}$/)
+    return { direction: 'forward', change: { rowId, schedule, expectedScheduleRevision } }
+  }
   await api('PUT', planPath, {
     ...await planVersion(api, planPath), milestones: [],
     nodeSchedules: [
@@ -1060,11 +1081,9 @@ async function verifyDirectScheduleDraft({ api, actors, projectPath, recordPath 
     revision: await activityRevision(api, recordPath(root.id), taskKey(next)), set: [{ predecessorId: task.id, kind: 'finish_to_start' }],
   })
   const initial = await getPlan()
-  // Exact edits use numeric snapshot revisions, distinct from the opaque plan and task edit tokens.
-  const snapshot = await api('POST', previewPath, { direction: 'forward', anchorDate: '2026-12-04' })
-  const nodeChange = edits(nodeKey('audit'), {
+  const nodeChange = edits(initial, nodeKey('audit'), {
     startDate: '2026-12-09', dueDate: '2026-12-14', estimateMinutes: 45,
-  }, snapshot.recordRevision, snapshot.planRevision)
+  })
   const withMilestone = await api('POST', previewPath, {
     ...nodeChange, milestones: [{ id: 'extra', title: '附加里程碑', date: '2026-12-19' }],
   }, { status: 400 })
@@ -1079,11 +1098,8 @@ async function verifyDirectScheduleDraft({ api, actors, projectPath, recordPath 
   assert.equal(rowFor(nodeApplied, taskKey(task)).schedule.startDate, '2026-12-15')
   assert.equal(rowFor(nodeApplied, taskKey(next)).schedule.startDate, '2026-12-16')
 
-  // The task was created at 1, attached to the audit node by a dependency at 2,
-  // then rescheduled when the node moved at 3.
-  const oldTaskRevision = 3
   const exact = { startDate: '2026-12-16', dueDate: '2026-12-17', estimateMinutes: 0 }
-  const taskChange = edits(taskKey(task), exact, oldTaskRevision)
+  const taskChange = edits(nodeApplied, taskKey(task), exact)
   const withTitle = await api('POST', previewPath, { ...taskChange, title: task.title + ' 草稿' }, { status: 400 })
   assert.equal(withTitle.code, 'invalid_json')
   const taskPreview = await startSchedule(api, planPath, taskChange)
@@ -1097,7 +1113,7 @@ async function verifyDirectScheduleDraft({ api, actors, projectPath, recordPath 
   const stale = await api('POST', planPath + '/schedule:preview', {
     direction: 'forward',
     change: {
-      rowId: taskKey(task), expectedRecordRevision: oldTaskRevision,
+      ...taskChange.change,
       schedule: { startDate: '2026-12-17', dueDate: '2026-12-17' },
     },
   }, { status: 409 })
@@ -1110,10 +1126,9 @@ async function verifyDirectScheduleDraft({ api, actors, projectPath, recordPath 
   }
   assert.deepEqual(await getPlan(), undone)
 
-  // Applying and undoing the task edit each advance the numeric snapshot once.
-  const dateChange = edits(taskKey(task), { startDate: '2026-12-16', dueDate: '2026-12-17' }, oldTaskRevision + 2)
-  const preview = () => api('POST', previewPath, dateChange)
-  const beforeUnlink = await preview()
+  const dateChange = plan => edits(plan, taskKey(task), { startDate: '2026-12-16', dueDate: '2026-12-17' })
+  const beforeUnlinkInput = dateChange(undone)
+  const beforeUnlink = await api('POST', previewPath, beforeUnlinkInput)
   assert.equal(beforeUnlink.items.find(({ rowId }) => rowId === taskKey(next)).schedule.startDate, '2026-12-18')
   const nextRevision = rowFor(undone, taskKey(next)).activityRevision
   const setLink = (scheduleLinked, revision) => api('PATCH', planPath + '/task-dependencies/' + next.id, {
@@ -1122,9 +1137,10 @@ async function verifyDirectScheduleDraft({ api, actors, projectPath, recordPath 
   const unlinked = await setLink(false, nextRevision)
   assert.notEqual(unlinked.revision, nextRevision)
   const expired = await api('POST', planPath + '/schedule:apply', {
-    ...dateChange, previewHash: beforeUnlink.previewHash,
+    ...beforeUnlinkInput, previewHash: beforeUnlink.previewHash,
   }, { status: 409 })
   assert.equal(expired.code, 'stale_record_plan_schedule_preview')
+  const preview = async () => api('POST', previewPath, dateChange(await getPlan()))
   assert.deepEqual((await preview()).items.map(({ rowId }) => rowId), [taskKey(task)])
   assert.equal(await setLink(false, unlinked.revision).then(({ revision }) => revision), unlinked.revision)
   await setLink(true, unlinked.revision)
