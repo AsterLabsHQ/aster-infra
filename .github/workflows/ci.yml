@@ -59,9 +59,27 @@ jobs:
     with:
       server_ref: 21d23037aca51dfc1a70898bbf70472adc828cad
 
+  media:
+    name: Verify media isolation on gVisor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.25.x'
+          check-latest: true
+          cache: false
+      - name: Install verified gVisor release
+        run: sudo bash media/install-runsc.sh
+      - name: Exercise the launcher and the containerd shim
+        run: bash media/test/ci.sh
+
   ci-gate:
     name: CI Gate (Required Status Check)
-    needs: [infra-check, api-acceptance]
+    needs: [infra-check, api-acceptance, media]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -69,6 +87,7 @@ jobs:
         env:
           INFRA_RESULT: ${{ needs.infra-check.result }}
           API_RESULT: ${{ needs.api-acceptance.result }}
+          MEDIA_RESULT: ${{ needs.media.result }}
         run: |
           set -euo pipefail
           if [ "$INFRA_RESULT" != "success" ]; then
@@ -77,6 +96,10 @@ jobs:
           fi
           if [ "$API_RESULT" != "success" ]; then
             echo "::error::API acceptance failed (result='$API_RESULT')"
+            exit 1
+          fi
+          if [ "$MEDIA_RESULT" != "success" ]; then
+            echo "::error::Media isolation failed (result='$MEDIA_RESULT')"
             exit 1
           fi
           echo "CI Gate passed."
