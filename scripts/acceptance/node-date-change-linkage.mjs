@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict'
-import { startPilot } from './harness.mjs'
+import { createProject, startPilot } from './harness.mjs'
+import { planVersion, startSchedule } from './planning-helpers.mjs'
 
-const pilot = await startPilot('node-date-change-linkage')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('node-date-change-linkage'))
 
-async function run({ api, page, actors, suffix }) {
+async function run({ api, actors, suffix }) {
   const calendarPath = '/tenant/work-calendar'
   const calendar = await api('GET', calendarPath)
   const rules = calendar.rules ?? []
@@ -46,8 +42,7 @@ async function run({ api, page, actors, suffix }) {
     } })
     const release = await api('POST', draftPath + ':publish', { draftRevision: draft.draftRevision })
     const config = { name: '单项改期空间 ' + suffix, spaceId: space.id, templateId: template.id, templateRevision: release.revision }
-    const projectPreview = await api('POST', '/projects:preview', config)
-    const project = await api('POST', '/projects', { ...config, previewHash: projectPreview.previewHash })
+    const project = await createProject(api, config)
     const projectPath = `/projects/${project.id}`
     await api('PUT', `${projectPath}/members/${actors.memberA}`, { role: 'editor' })
     const root = await api('POST', `${projectPath}/records`, { typeId: 'delivery', title: '联动交付计划',
@@ -64,7 +59,7 @@ async function run({ api, page, actors, suffix }) {
     const sibling = await task('核对版本', range('2027-01-11', '2027-01-12'), 'build')
     const downstream = await task('发布通告', range('2027-01-13'))
     const unrelated = await task('维护手册', range('2027-01-12'))
-    await api('PUT', planPath, { recordRevision: root.revision, revision: 0, milestones: [], nodeSchedules: [
+    await api('PUT', planPath, { ...await planVersion(api, planPath), milestones: [], nodeSchedules: [
       { nodeId: 'prepare', schedule: range('2027-01-08') },
       { nodeId: 'build', schedule: { ...range('2027-01-11', '2027-01-12'), estimateMinutes: 90 } },
     ] })
@@ -78,39 +73,25 @@ async function run({ api, page, actors, suffix }) {
     ] })
 
     const before = await getPlan()
-    const editor = await page('memberA')
-    await editor.navigate()
-    await editor.pick('当前项目', project.name)
-    await editor.click('button.record-name', root.title)
-    await editor.click('label', '计划表')
-    await editor.click('[aria-label="计划任务表"] button.record-name', child.title)
-    await editor.click('label', '详情')
-    await editor.field('开始日期', '2027-01-13')
-    await editor.field('截止日期', '2027-01-15')
-    await editor.field('预估工时（分钟）', '0')
-    await editor.click('button', '预览联动变更')
-    const form = 'form[aria-label="预览联动变更"]'
-    await editor.hasText('表单预估工时 0 分钟')
-    await editor.click(form + ' button', '预览排期')
-    await expectProposal(taskRow(child), '2027-01-13 至 2027-01-15', '本次调整')
-    await expectProposal(nodeRow('build'), '2027-01-11 至 2027-01-15', '覆盖子任务日期 · ' + child.title)
-    await expectProposal(taskRow(downstream), '2027-01-19', '受 开发节点 影响')
-    assert.equal(await editor.evaluate((rowId) => Boolean(document.querySelector(`[data-plan-schedule-row="${CSS.escape(rowId)}"]`)),
-      taskRow(unrelated)), false)
+    // The exact-interval operation takes a numeric revision of this newly created task.
+    const options = keepRowIds => ({ direction: 'forward', change: {
+      rowId: taskRow(child), expectedRecordRevision: 1, keepRowIds,
+      schedule: { ...range('2027-01-13', '2027-01-15'), estimateMinutes: 0 },
+    } })
+    const initial = await startSchedule(api, planPath, options([]))
+    assert.equal(initial.item(taskRow(child)).reason, 'requested')
+    assert.equal(initial.item(nodeRow('build')).reason, 'node_task_containment')
+    assert.deepEqual(initial.item(taskRow(downstream)).schedule, range('2027-01-19'))
+    assert.ok(!initial.items.some(row => row.rowId === taskRow(unrelated)))
     assert.deepEqual(await getPlan(), before)
-
-    await toggleKept('开发节点')
-    await editor.hasText('请更新预览后再应用。')
-    await editor.click(form + ' button', '更新预览')
-    await editor.hasText('保留的日期与本次联动的依赖约束冲突')
+    const conflict = await api('POST', planPath + '/schedule:preview', options([nodeRow('build')]), {
+      status: 409,
+    })
+    assert.equal(conflict.code, 'record_plan_schedule_change_keep_conflict')
     assert.deepEqual(await getPlan(), before)
-    await toggleKept('开发节点')
-    await toggleKept(sibling.title)
-    await editor.click(form + ' button', '更新预览')
-    await editor.waitFor((id) => document.querySelector(`[data-plan-schedule-row="${CSS.escape(id)}"]`)?.innerText
-      .includes('已保留原日期'), taskRow(sibling))
-    await editor.click(form + ' button', '应用排期')
-    await editor.hasText('已应用排期。')
+    const preview = await startSchedule(api, planPath, options([taskRow(sibling)]))
+    assert.equal(preview.item(taskRow(sibling)).fixed, true)
+    const undo = await preview.apply()
     const committed = await getPlan()
     const row = (plan, rowId) => plan.rows.find(({ id }) => id === rowId)
     assert.deepEqual(row(committed, taskRow(child)).schedule, { ...range('2027-01-13', '2027-01-15'), estimateMinutes: 0 })
@@ -120,30 +101,12 @@ async function run({ api, page, actors, suffix }) {
       assert.deepEqual(row(committed, id), row(before, id))
     }
 
-    await editor.click('button', '撤回排期')
-    await editor.hasText('已撤回排期。')
+    await undo()
     const restored = await getPlan()
     assert.deepEqual(restored.settings.nodeSchedules, before.settings.nodeSchedules)
     for (const activity of [child, sibling, downstream, unrelated]) {
       assert.deepEqual(row(restored, taskRow(activity)).schedule, row(before, taskRow(activity)).schedule)
     }
-    editor.assertHealthy()
     console.log('single date change linkage: exact dates and zero estimate, node coverage, sibling preservation, holiday shift, keep conflict, apply and undo')
-
-    async function expectProposal(id, dates, reason) {
-      await editor.waitFor((id, dates, reason) => {
-        const row = document.querySelector(`[data-plan-schedule-row="${CSS.escape(id)}"]`)
-        return row?.cells[3]?.innerText.trim() === dates && row.cells[4]?.innerText.trim() === reason
-      }, id, dates, reason)
-    }
-
-    async function toggleKept(title) {
-      await editor.waitFor((selector, label) => {
-        const checkbox = document.querySelector(`${selector} input[aria-label="${label}"]`)
-        if (!checkbox || checkbox.disabled) return false
-        checkbox.click()
-        return true
-      }, form, '保留原日期 ' + title)
-    }
   }
 }

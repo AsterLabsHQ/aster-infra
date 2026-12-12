@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict'
 import { createProjectWithDefinition, startPilot } from './harness.mjs'
+import { waitForRead } from './cross-helpers.mjs'
 
-const dialog = '[role="dialog"]'
-const spaceTabs = '[aria-label="空间配置栏目"] [role="tab"]'
-const pilot = await startPilot('cross-space-node-sync')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('cross-space-node-sync'))
 
-async function run({ suffix, actors, api, page }) {
+async function run({ suffix, actors, api }) {
   const source = await api('POST', '/spaces', { name: '节点同步来源 ' + suffix })
   const target = await api('POST', '/spaces', { name: '节点同步接收 ' + suffix })
   await api('PUT', '/spaces/' + source.id + '/members/' + actors.memberA, { role: 'member' })
@@ -46,19 +40,23 @@ async function run({ suffix, actors, api, page }) {
   await api('DELETE', '/spaces/' + source.id + '/members/' + actors.memberA)
   const syncPath = (space) => relationPath(space) + '/' + relation.id + '/sync'
   const forward = 'source_to_target'
-  const sender = await page('admin')
-  const receiver = await page('memberA')
   const initial = await direction(target, 'memberA')
   assert.equal(initial.definitionRevision, targetDefinition.revision)
   assert.deepEqual(initial.sourceNodes ?? [], [])
   assert.equal(initial.rule.revision, 0)
 
-  await openNodeSync(sender, source)
-  await sender.pick('授权来源节点', '源节点流 · 来源一', false, dialog)
-  await sender.pick('授权来源节点', '源节点流 · 来源二', false, dialog)
-  await setCheckbox(sender, '同步排期 源节点流 · 来源二', true)
-  await sender.click(dialog + ' button', '保存节点授权')
-  await waitDirection(sender, source, 'grant', 1)
+  const grantPath = syncPath(source) + '/' + forward + '/node-grant'
+  const rulesPath = syncPath(target) + '/' + forward + '/node-rules'
+  const sourceNode = nodeId => ({ workflowId: sourceWorkflow.id, nodeId })
+  const targetNode = nodeId => ({ workflowId: targetWorkflow.id, nodeId })
+  const setGrant = (expectedRevision, enabled) => api('PUT', grantPath, {
+    expectedRevision, enabled, expectedDefinitionRevision: sourceDefinition.revision,
+    nodes: enabled ? [
+      { ...sourceNode('first'), includeSchedule: false },
+      { ...sourceNode('second'), includeSchedule: true },
+    ] : [],
+  })
+  await setGrant(0, true)
   const authorized = await direction(target, 'memberA')
   assert.equal(authorized.grant.current, true)
   assert.deepEqual(authorized.sourceNodes.map(({ nodeId }) => nodeId).sort(), ['first', 'second'])
@@ -66,14 +64,15 @@ async function run({ suffix, actors, api, page }) {
     [['first', false], ['second', true]])
   assert.equal(authorized.effective, false)
 
-  await openNodeSync(receiver, target)
-  const first = await insertRule(receiver, 1, '只接收审核人员', '源节点流 · 来源一', '目标节点流 · 接收人员')
-  await receiver.pick('目标联动角色', '审核人员', false, first)
-  const second = await insertRule(receiver, 2, '同步实施人员和排期', '源节点流 · 来源二', '目标节点流 · 安排实施')
-  await receiver.pick('同步内容', '同步负责人与排期', false, second)
-  await receiver.click(dialog + ' button', '保存并启用节点规则')
-  await waitDirection(receiver, target, 'rule', 1)
-  await receiver.hasText('配置有效')
+  await api('PUT', rulesPath, {
+    expectedRevision: 0, expectedDefinitionRevision: targetDefinition.revision,
+    expectedGrantRevision: authorized.grant.revision, enabled: true,
+    rules: [
+      { name: '只接收审核人员', source: sourceNode('first'), target: targetNode('accept'),
+        mode: 'assignees', targetRoleId: 'reviewer' },
+      { name: '同步实施人员和排期', source: sourceNode('second'), target: targetNode('plan'), mode: 'assignees_and_schedule' },
+    ],
+  }, { role: 'memberA' })
   const configured = await direction(target, 'memberA')
   assert.equal(configured.effective, true)
   assert.equal(configured.rule.grantRevision, authorized.grant.revision)
@@ -120,91 +119,41 @@ async function run({ suffix, actors, api, page }) {
   const targetPlan = await api('GET', targetRecord + '/plan', undefined, targetRole)
   assert.deepEqual(targetPlan.settings.nodeSchedules, [{ nodeId: 'plan', schedule: nextSchedule }])
   assert.deepEqual(targetPlan.rows.find(({ nodeId }) => nodeId === 'plan').assigneeIds, [actors.memberA])
-  await receiver.click(dialog + ' button', '刷新回执')
-  await receiver.hasText('节点已同步')
 
-  await sender.click(dialog + ' button', '撤销节点授权')
-  await waitDirection(sender, source, 'grant', 2)
+  await setGrant(authorized.grant.revision, false)
   const revoked = await direction(target, 'memberA')
   assert.equal(revoked.effective, false)
   assert.deepEqual(revoked.sourceNodes ?? [], [])
   assert.deepEqual(revoked.rule.rules ?? [], [])
   assert.equal(revoked.rule.revision, configured.rule.revision)
-  await receiver.click(dialog + ' button', '刷新节点配置')
-  await receiver.waitFor((scope) => {
-    const body = document.querySelector(scope)?.innerText ?? ''
-    return !body.includes('配置有效') && !body.includes('只接收审核人员')
-  }, dialog)
-  await sender.click(dialog + ' button', '保存节点授权')
-  await waitDirection(sender, source, 'grant', 3)
-  await receiver.click(dialog + ' button', '刷新节点配置')
-  await receiver.hasText('规则待确认')
-  await receiver.buttonByName('移除节点规则 2', dialog)
-  await receiver.buttonByName('移除节点规则 1', dialog)
-  await receiver.click(dialog + ' button', '清空节点规则')
-  await waitDirection(receiver, target, 'rule', 2)
+  const restored = await setGrant(revoked.grant.revision, true)
+  assert.equal(restored.effective, false)
+  await api('PUT', rulesPath, {
+    expectedRevision: configured.rule.revision, expectedDefinitionRevision: targetDefinition.revision,
+    expectedGrantRevision: restored.grant.revision, enabled: false, rules: [],
+  }, { role: 'memberA' })
   const cleared = await direction(target, 'memberA')
   assert.equal(cleared.rule.enabled, false)
   assert.equal(cleared.effective, false)
   assert.deepEqual(cleared.rule.rules ?? [], [])
   assert.equal(cleared.grant.current, true)
-  console.log('cross-space node sync: both receiver modes, linked role assignment, targeted schedule, browser receipts, revocation and clearing rules')
+  console.log('cross-space node sync: both receiver modes, linked role assignment, targeted schedule, worker receipts, revocation and clearing rules')
 
   async function setOwners(nodeId, memberIds) {
     const current = await api('GET', sourceRecord + '/node-flow')
-    return api('PUT', sourceRecord + '/node-flow/nodes/' + nodeId + '/assignees', { revision: current.revision, memberIds })
+    const revision = current.nodes.find(node => node.nodeId === nodeId).assigneeRevision
+    assert.ok(revision)
+    return api('PUT', sourceRecord + '/node-flow/nodes/' + nodeId + '/assignees', { revision, memberIds })
   }
 
   async function waitForNodeRuns(expected) {
     const path = syncPath(target) + '/' + forward + '/runs'
-    await receiver.waitFor(async (path, expected) => {
-      const response = await fetch('/open/v1' + path)
-      if (!response.ok) return false
-      const { items } = await response.json()
-      return items.length === expected && items.every(({ kind, status }) => kind === 'node_sync' && status === 'succeeded')
-    }, path, expected)
+    await waitForRead(api, path, ({ items }) =>
+      items.length === expected && items.every(({ kind, status }) => kind === 'node_sync' && status === 'succeeded'))
   }
 
   async function direction(space, role) {
     return (await api('GET', syncPath(space) + '/nodes', undefined, { role })).items.find((item) => item.direction === forward)
-  }
-
-  async function waitDirection(browser, space, section, revision) {
-    return browser.waitFor(async (path, direction, section, revision) => {
-      const response = await fetch('/open/v1' + path)
-      if (!response.ok) return false
-      const { items } = await response.json()
-      return items.some((item) => item.direction === direction && item[section].revision === revision)
-    }, syncPath(space) + '/nodes', forward, section, revision)
-  }
-
-  async function openNodeSync(browser, space) {
-    await browser.navigate()
-    await browser.click('aside button', '空间配置')
-    await browser.pick('当前空间', space.name)
-    await browser.click(spaceTabs, '跨空间关联')
-    await browser.click('button', '配置方向联动')
-    await browser.click(dialog + ' [role="tab"]', '节点同步')
-  }
-
-  async function setCheckbox(browser, label, wanted) {
-    await browser.waitFor((scope, label, wanted) => {
-      const input = [...(document.querySelector(scope)?.querySelectorAll('input[type="checkbox"]') ?? [])]
-        .find((item) => !item.disabled && (item.getAttribute('aria-label') === label ||
-          [...(item.labels ?? [])].some((candidate) => candidate.textContent.trim() === label)))
-      if (!input) return false
-      if (input.checked !== wanted) input.click()
-      return input.checked === wanted
-    }, dialog, label, wanted)
-  }
-
-  async function insertRule(browser, index, name, source, target) {
-    await browser.click(dialog + ' button', '新增节点规则')
-    const scope = '[aria-label="节点规则 ' + index + '"]'
-    await browser.field('节点规则名称', name, scope)
-    await browser.pick('来源节点', source, false, scope)
-    await browser.pick('目标节点', target, false, scope)
-    return scope
   }
 
   function makeProject(space, id, name, workflow, roles = []) {

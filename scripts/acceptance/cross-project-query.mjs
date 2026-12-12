@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict'
 import { createProjectWithDefinition, startPilot } from './harness.mjs'
+import { oauthClient } from './cross-helpers.mjs'
 
-const pilot = await startPilot('cross-project-query')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('cross-project-query'))
 
-async function run({ api, actors, page, suffix }) {
+async function run({ suffix, actors, api, origin }) {
   const queryPath = '/records:query'
   const space = await api('POST', '/spaces', { name: '跨项目查询空间 ' + suffix })
   const issue = {
@@ -53,42 +49,25 @@ async function run({ api, actors, page, suffix }) {
     .items.map(({ id, projectId }) => [id, projectId]), [[first.id, incoming.id]])
   await api('POST', queryPath, { ...body, projects: [...body.projects, { projectId: unrelated.id }] }, { ...member, status: 404 })
 
-  const browser = await page('memberA')
-  await browser.navigate()
-  const searchPanel = '[aria-label="跨项目查询"]'
-  const searchInBrowser = async () => {
-    await browser.click('aside button', '跨项目查询')
-    await browser.pick('查询项目', incoming.name, false, searchPanel)
-    await browser.pick('查询项目', delivery.name, false, searchPanel)
-    await browser.field('工作项名称', '交付', searchPanel)
-    await browser.click(searchPanel + ' button', '查询')
-    return browser.waitFor((scope, count) => {
-      const rows = [...document.querySelectorAll(scope + ' tbody tr')]
-      return rows.length === count ? rows.map(row => row.innerText) : false
-    }, searchPanel, 2)
+  const search = {
+    projects: [incoming, delivery].map(project => ({ projectId: project.id, query: { search: '交付' } })),
   }
-  const displayed = await searchInBrowser()
-  assert.ok(displayed[0].includes(middle.title) && displayed[0].includes(delivery.name))
-  assert.ok(displayed[1].includes(first.title) && displayed[1].includes(incoming.name))
-  await browser.buttonByName('打开 ' + middle.title, searchPanel)
-  await browser.waitFor(title => document.querySelector('[role="dialog"]')?.innerText.includes(title), middle.title)
-  await browser.buttonByName('关闭工作项详情')
-  await searchInBrowser()
+  const combined = await api('POST', queryPath, search, member)
+  assert.deepEqual(combined.items.map(({ title, projectId }) => [title, projectId]),
+    [[middle.title, delivery.id], [first.title, incoming.id]])
+  const projectNames = async () => new Map((await api('GET', '/projects', undefined, member)).items.map(p => [p.id, p.name]))
+  const names = await projectNames()
+  assert.deepEqual(combined.items.map(row => [row.title, names.get(row.projectId)]),
+    [[middle.title, delivery.name], [first.title, incoming.name]])
+  const detail = '/projects/' + delivery.id + '/records/' + middle.id
+  assert.equal((await api('GET', detail, undefined, member)).title, middle.title)
 
   const scopes = ['work_items:read']
   const application = await api('POST', '/applications', { name: '跨项目查询应用 ' + suffix, visibility: 'private', scopes })
   const credential = await api('POST', '/application-installations', { applicationId: application.id, scopes })
   const grantPath = project => `/application-installations/${credential.installation.id}/projects/${project.id}`
   for (const project of [incoming, delivery]) await api('PUT', grantPath(project), { role: 'viewer' })
-  const tokenURL = process.env.ONES_ACCEPTANCE_OAUTH_URL ?? 'http://127.0.0.1:8081/oauth/token'
-  const response = await fetch(tokenURL, {
-    method: 'POST',
-    headers: { Authorization: 'Basic ' + Buffer.from(credential.clientId + ':' + credential.clientSecret).toString('base64') },
-    body: new URLSearchParams({ grant_type: 'client_credentials', scope: scopes[0] }),
-  })
-  assert.equal(response.status, 200)
-  const token = await response.json()
-  const app = { headers: { Authorization: 'Bearer ' + token.access_token } }
+  const app = await oauthClient(origin, credential, scopes[0])
   const appPage = await api('POST', queryPath, body, app)
   assertFirstPage(appPage)
   await api('POST', queryPath, { ...body, cursor: memberPage.nextCursor }, { ...app, status: 400 })
@@ -96,10 +75,10 @@ async function run({ api, actors, page, suffix }) {
   await api('POST', queryPath, { ...body, cursor: appPage.nextCursor }, { ...app, status: 404 })
   await api('DELETE', memberPath(delivery))
   await api('POST', queryPath, { ...body, cursor: memberPage.nextCursor }, { ...member, status: 404 })
-  await browser.buttonByName('打开 ' + middle.title, searchPanel)
-  await browser.hasText('无法查询工作项')
-  assert.equal(await browser.evaluate(scope => document.querySelectorAll(scope + ' tbody tr').length, searchPanel), 0)
-  assert.equal(await browser.evaluate(() => Boolean(document.querySelector('[role="dialog"]'))), false)
-  await browser.close()
+  const deniedPage = await api('POST', queryPath, search, { ...member, status: 404 })
+  assert.equal(deniedPage.items, undefined)
+  const deniedDetail = await api('GET', detail, undefined, { ...member, status: 404 })
+  assert.equal(deniedDetail.title, undefined)
+  assert.equal((await projectNames()).has(delivery.id), false)
   console.log('cross-project-query: member + OAuth project scope, per-project filters, merged pagination and revocation')
 }

@@ -4,9 +4,9 @@ Cross-repository infrastructure, local/production Docker Compose topology, obser
 
 ## Layout
 
-- `compose.yaml` — Multi-service local development stack (PostgreSQL 17, Kafka, observability, backend/frontend wiring)
+- `compose.yaml` — Multi-service local development stack (PostgreSQL 17, Kafka, observability, optional API server)
 - `deploy/` — Dockerfiles, PostgreSQL runtime role provisioning (`deploy/postgres/provision-runtime.sql`), and OpenTelemetry collector configs (`deploy/observability/`)
-- `scripts/acceptance/` — End-to-end acceptance suite (Webhook recovery, event relay, and browser workflows)
+- `scripts/acceptance/` — End-to-end acceptance suite (HTTP API scenarios, Webhook delivery, recovery and event relay)
 - `docs/` — Product requirements, technical design, delivery & foundation hardening plans, progress records, and archived performance evidence (`docs/perf/`)
 
 > Note: Frozen domain inventories and `table-ownership.yaml` live exclusively in [`AsterLabsHQ/aster-server/docs/arch/`](https://github.com/AsterLabsHQ/aster-server/tree/master/docs/arch).
@@ -16,25 +16,80 @@ Cross-repository infrastructure, local/production Docker Compose topology, obser
 ```text
 aster/
 ├── aster-server/   # https://github.com/AsterLabsHQ/aster-server
-├── aster-web/      # https://github.com/AsterLabsHQ/aster-web
 └── aster-infra/    # https://github.com/AsterLabsHQ/aster-infra
 ```
 
-### Local fullstack Host and acceptance
+### Local API acceptance
 
-The fullstack profile uses single-organization addressing. Open the Web UI at
-`http://localhost:5173` by default. To use `127.0.0.1` in the browser instead,
-set `ONES_PRIMARY_DOMAIN=127.0.0.1` in `.env` and recreate the fullstack
-services. Use a bare host because the Web proxy forwards the hostname without
-the port. For a direct request to the containerized API, send the configured
-`ONES_PRIMARY_DOMAIN` as the `Host` header. The backend trusts forwarding headers
-from the fixed Web proxy IP on the dedicated `fullstack-proxy` bridge.
+Use PowerShell 7, Docker Compose, Node.js 22.12 or later and the Go toolchain
+specified in `aster-server/go.mod`. Run from this repository with the server
+checkout next to it. The scenarios use Node built-ins and call the server
+directly. No client build, npm packages or browser are required.
 
-Start PostgreSQL with `docker compose up -d --wait postgres`, install the Web
-dependencies with `npm ci` in `aster-web`, then run
-`pwsh -File scripts/acceptance/run.ps1` from this repository. The browser runner
-uses an isolated database and a loopback API with the configured acceptance
-port. Run `-Scenario auth-bootstrap` to verify just the setup link and the
-four browser member sessions. For separate checkouts, supply `-ServerRoot`
-and `-WebRoot`. The event
-relay, recovery and Webhook scripts also accept `-ServerRoot`.
+```powershell
+docker compose up -d --wait postgres
+pwsh -NoProfile -File scripts/acceptance/run.ps1
+```
+
+The runner builds the server, migrates a new temporary PostgreSQL 17 database,
+redeems the owner's setup link and provisions three more member sessions.
+It binds the API to `127.0.0.1:8081` by default. Each scenario uses its own
+project data and receives the four sessions on standard input. The runner
+reports failed scenarios, stops its processes, drops the temporary database
+and exits nonzero on failure. PostgreSQL remains available for other work.
+Set `ONES_POSTGRES_PORT` and `ONES_POSTGRES_PASSWORD` in the calling environment
+if you override the Compose defaults.
+
+```powershell
+pwsh -File scripts/acceptance/run.ps1 -Scenario auth-bootstrap
+pwsh -File scripts/acceptance/run.ps1 -Scenario "space-settings,record-links" -ApiPort 8181
+pwsh -File scripts/acceptance/run.ps1 -ServerRoot ../aster-server -ExternalWorkflowWorker
+```
+
+The default is `-Scenario all`. See the list in [run.ps1](scripts/acceptance/run.ps1).
+The external worker option exercises queued workflow execution. Scheduled
+automation scenarios start a separate worker and wait for real minute boundaries.
+Event relay, recovery and Webhook checks have separate entry points and also
+accept `-ServerRoot`.
+
+### Server compatibility checks
+
+[CI](.github/workflows/ci.yml) passes a pinned `server_ref` to the
+[API acceptance workflow](.github/workflows/api-acceptance.yml) on pull
+requests and pushes to `master`. The gate requires the full suite to pass.
+On pull requests, the job first measures `cross-space-fields` alone on the
+hosted runner in a separate database. Its logs include each request's
+elapsed time and query parameters without cursor contents.
+
+The default suite has one strict expected failure for
+[infra #22](https://github.com/AsterLabsHQ/aster-infra/issues/22).
+`cross-space-fields` still runs. Only the first memberA `detail:query`
+probe with `{"limit":1}` returning HTTP 504 and code `timeout` counts as
+XFAIL. Any other error fails the suite. A successful scenario is an XPASS
+and fails the gate until the marker is removed. The isolated measurement
+and explicit scenario selections still require success.
+
+[Daily and manual runs](https://github.com/AsterLabsHQ/aster-infra/actions/workflows/api-acceptance.yml)
+use the current `AsterLabsHQ/aster-server` master at checkout. They log the
+resolved SHA and run the same full suite. The daily run is scheduled for
+19:23 UTC (03:23 Singapore time the following day). To check the current
+contract on demand, choose **Run workflow** on the infra default branch.
+Failures appear on the run and in the failing scenario's logs.
+
+When a server change affects the HTTP contract, the author of that change
+owns the companion infra PR. After the server change merges, copy the full
+40-character commit SHA from server master into `jobs.api-acceptance.with.server_ref`
+in `.github/workflows/ci.yml`. Review the OpenAPI diff, update affected
+fixtures and assertions, then run the suite against that exact checkout
+with `-ServerRoot`. Include the server PR and test results in the infra PR.
+The infra reviewer checks the SHA and the green PG17 gate before merging.
+
+### Optional API container
+
+`docker compose --profile fullstack up --build` starts PostgreSQL and
+`aster-server`. The profile name is retained for existing callers. The API
+uses single-organization addressing, defaults to `127.0.0.1:8080` and trusts
+no forwarding proxies. The default authority follows `ASTER_SERVER_PORT`.
+For a custom authority set `ONES_PRIMARY_DOMAIN` and send the matching `Host`.
+This container profile is separate from the temporary loopback server used
+by the acceptance runner.

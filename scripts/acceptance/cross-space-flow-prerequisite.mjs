@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict'
-import { createProjectWithDefinition, startPilot } from './harness.mjs'
+import { createProjectWithDefinition, enqueueNode, startPilot, submitNode } from './harness.mjs'
+import { waitForRead } from './cross-helpers.mjs'
 
-const dialog = '[role="dialog"]'
-const spaceTabs = '[aria-label="空间配置栏目"] [role="tab"]'
-const pilot = await startPilot('cross-space-flow-prerequisite')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('cross-space-flow-prerequisite'))
 
-async function run({ suffix, actors, api, page }) {
+async function run({ suffix, actors, api }) {
   const source = await api('POST', '/spaces', { name: '子项验收空间 ' + suffix })
   const target = await api('POST', '/spaces', { name: '发布审批空间 ' + suffix })
   await api('PUT', '/spaces/' + source.id + '/members/' + actors.memberA, { role: 'member' })
@@ -45,14 +39,21 @@ async function run({ suffix, actors, api, page }) {
     expectedRevision: 0, enabled: true, workflowIds: ['check', 'check-node'],
   })
 
-  const receiver = await page('memberA')
-  await openRelationFlows(target)
-  await configureRule(1, '发布状态前验收全部子项', '发布状态流', '目标状态流转', '待处理 → 已通过')
-  await configureRule(2, '完成会签前验收全部子项', '会签发布流程', '受前置条件约束的节点', '会签发布', true)
-  await configureRule(3, '自动发布前验收全部子项', '自动发布流程', '受前置条件约束的节点', '自动发布', true)
-  await configureRule(4, '准备后自动发布前验收全部子项', '分阶段发布流程', '受前置条件约束的节点', '准备后自动发布', true)
-  await receiver.click(dialog + ' button', '保存并启用流程规则')
-  await receiver.hasText('流程联动已就绪')
+  const checked = { workflowId: 'check-node', kind: 'node_completed', nodeId: 'source-check' }
+  await api('PUT', sync(target) + forward + '/flow-rules', {
+    expectedRevision: 0, expectedGrantRevision: authorized.grant.revision, enabled: true,
+    rules: [
+      { name: '发布状态前验收全部子项', mode: 'prerequisite',
+        source: { workflowId: 'check', kind: 'status_transition', fromStatusId: 'todo', toStatusId: 'done' },
+        target: { workflowId: 'release', fromStatusId: 'todo', toStatusId: 'done' } },
+      { name: '完成会签前验收全部子项', mode: 'prerequisite', source: checked,
+        target: { workflowId: 'manual-gate', nodeId: 'review' } },
+      { name: '自动发布前验收全部子项', mode: 'prerequisite', source: checked,
+        target: { workflowId: 'auto-gate', nodeId: 'release' } },
+      { name: '准备后自动发布前验收全部子项', mode: 'prerequisite', source: checked,
+        target: { workflowId: 'late-gate', nodeId: 'release-late' } },
+    ],
+  }, { role: 'memberA' })
   const configured = (await api('GET', sync(target) + '/flows', undefined, { role: 'memberA' })).items
     .find(({ direction }) => direction === 'source_to_target')
   assert.equal(configured.rule.rules.length, 4)
@@ -82,13 +83,7 @@ async function run({ suffix, actors, api, page }) {
   await link(firstReview, late)
   await link(secondReview, late)
   assert.equal(nodeState(await api('GET', latePath + '/node-flow'), 'release-late'), 'inactive')
-  const initial = await api('GET', manualPath + '/node-flow')
-  const firstVote = await confirm(manualPath, initial, 'review', 'memberA')
-  assert.equal(firstVote.nodes[0].state, 'active')
-  assert.deepEqual(firstVote.nodes[0].confirmedMemberIds, [actors.memberA])
-  const blockedVote = await confirm(manualPath, firstVote, 'review', 'admin', 409)
-  assert.equal(blockedVote.code, 'cross_space_flow_prerequisite_unmet')
-  assert.equal((await api('GET', manualPath + '/node-flow')).revision, firstVote.revision)
+  const withdrawManual = await submitVotes(manualPath)
 
   await transition(recordPath(sourceProject, first), first)
   const blocked = await transition(statusPath, status, 409)
@@ -100,14 +95,16 @@ async function run({ suffix, actors, api, page }) {
   const firstReviewPath = recordPath(sourceProject, firstReview)
   const secondReviewPath = recordPath(sourceProject, secondReview)
   const receiptsBeforeFirstReview = (await api('GET', runs, undefined, { role: 'memberA' })).items
-  const sourceAfterFirst = await confirm(firstReviewPath, await api('GET', firstReviewPath + '/node-flow'), 'source-check', 'admin')
+  await submitNode(api, firstReviewPath, 'source-check')
   await waitReceipt('prerequisite_unmet', receiptsBeforeFirstReview.map(({ id }) => id))
   assert.equal((await api('GET', autoPath + '/node-flow')).nodes[0].state, 'active')
-  await confirm(secondReviewPath, await api('GET', secondReviewPath + '/node-flow'), 'source-check', 'admin')
+  await withdrawManual()
+  await submitNode(api, secondReviewPath, 'source-check')
   await waitReceipt('applied')
   assert.equal((await api('GET', autoPath + '/node-flow')).nodes[0].state, 'completed')
-  const completed = await confirm(manualPath, firstVote, 'review', 'admin')
+  const completed = await submitNode(api, manualPath, 'review')
   assert.equal(completed.nodes[0].state, 'completed')
+  assert.deepEqual(completed.nodes[0].confirmedMemberIds.sort(), [actors.admin, actors.memberA].sort())
   assert.equal((await api('GET', recordPath(sourceProject, unrelated))).status, 'todo')
   const receipts = (await api('GET', runs, undefined, { role: 'memberA' })).items
   assert.ok(receipts.every(({ kind }) => kind === 'node_completion'))
@@ -115,7 +112,7 @@ async function run({ suffix, actors, api, page }) {
   const lateBefore = await api('GET', latePath + '/node-flow', undefined, { role: 'memberA' })
   assert.equal(nodeState(lateBefore, 'prepare'), 'active')
   assert.equal(nodeState(lateBefore, 'release-late'), 'inactive')
-  await confirm(latePath, lateBefore, 'prepare', 'memberA')
+  await submitNode(api, latePath, 'prepare', { role: 'memberA' })
   const lateAfter = await waitForCompletion(latePath, 'release-late')
   await waitReceipt('applied', receipts.map(({ id }) => id))
   assert.equal(lateAfter.status, 'done')
@@ -133,16 +130,15 @@ async function run({ suffix, actors, api, page }) {
     await link(firstReview, destination)
     await link(secondReview, destination)
   }
-  const reopened = await api('POST', firstReviewPath + '/node-flow/nodes/source-next:act', {
-    action: 'return', revision: sourceAfterFirst.revision, targetNodeId: 'source-check', reason: '评审需重新确认',
-    attempt: sourceAfterFirst.nodes.find(({ nodeId }) => nodeId === 'source-next').attempt,
+  await submitNode(api, firstReviewPath, 'source-next', {
+    action: 'return', targetNodeId: 'source-check', reason: '评审需重新确认',
+    until: flow => nodeState(flow, 'source-check') === 'active',
   })
   const returnedPath = recordPath(targetProject, returned)
-  const returnedVote = await confirm(returnedPath, await api('GET', returnedPath + '/node-flow'), 'review', 'memberA')
-  assert.equal((await confirm(returnedPath, returnedVote, 'review', 'admin', 409)).code, 'cross_space_flow_prerequisite_unmet')
+  const withdrawReturned = await submitVotes(returnedPath)
   const lateAfterReturnPath = recordPath(targetProject, lateAfterReturn)
   const receiptsBeforeBlockedArrival = (await api('GET', runs, undefined, { role: 'memberA' })).items
-  await confirm(lateAfterReturnPath, await api('GET', lateAfterReturnPath + '/node-flow'), 'prepare', 'memberA')
+  await submitNode(api, lateAfterReturnPath, 'prepare', { role: 'memberA' })
   await waitReceipt('prerequisite_unmet', receiptsBeforeBlockedArrival.map(({ id }) => id))
   assert.equal(nodeState(await api('GET', lateAfterReturnPath + '/node-flow'), 'release-late'), 'active')
 
@@ -156,8 +152,12 @@ async function run({ suffix, actors, api, page }) {
   await api('DELETE', firstReviewPath + '/cross-space-links/' + blockingLink.id, undefined, { status: 204 })
   assert.equal((await waitForCompletion(unlinkedLatePath, 'release')).status, 'done')
 
-  await confirm(firstReviewPath, reopened, 'source-check', 'admin')
+  assert.equal(nodeState(await api('GET', returnedPath + '/node-flow'), 'review'), 'active')
+  await withdrawReturned()
+  await submitNode(api, firstReviewPath, 'source-check')
   assert.equal((await waitForCompletion(lateAfterReturnPath, 'release-late')).status, 'done')
+  const afterReturn = await submitNode(api, returnedPath, 'review')
+  assert.deepEqual(afterReturn.nodes[0].confirmedMemberIds.sort(), [actors.admin, actors.memberA].sort())
 
   const afterWithdrawal = await create(targetProject, 'release', '撤权后的发布', 'release', [actors.admin])
   await link(first, afterWithdrawal)
@@ -203,17 +203,17 @@ async function run({ suffix, actors, api, page }) {
       }],
     })
 
-    await openRelationFlows(deliverySpace)
-    await addFlowRule(1, {
-      name: '各项系统评审完成后汇总', mode: '推进前置条件', sourceWorkflow: '系统评审流程', trigger: '节点完成',
-      sourceAction: '系统评审', targetWorkflow: '汇总审批流程', targetLabel: '受前置条件约束的节点', targetAction: '汇总审批',
-    })
-    await addFlowRule(2, {
-      name: '独立的后续节点直接流转', sourceWorkflow: '系统评审流程', trigger: '节点到达',
-      sourceAction: '后续人工处理', targetWorkflow: '直接回放状态流', targetLabel: '目标状态流转', targetAction: '待处理 → 已通过',
-    })
-    await receiver.click(dialog + ' button', '保存并启用流程规则')
-    await receiver.hasText('流程联动已就绪')
+    await api('PUT', deliveryRelation.receiverPath + '/flow-rules', {
+      expectedRevision: 0, expectedGrantRevision: deliveryRelation.grantRevision, enabled: true,
+      rules: [
+        { name: '各项系统评审完成后汇总', mode: 'prerequisite',
+          source: { workflowId: 'auto-review', kind: 'node_completed', nodeId: 'review' },
+          target: { workflowId: 'aggregate', nodeId: 'aggregate' } },
+        { name: '独立的后续节点直接流转',
+          source: { workflowId: 'auto-review', kind: 'node_activated', nodeId: 'manual-followup' },
+          target: { workflowId: 'direct', fromStatusId: 'todo', toStatusId: 'done' } },
+      ],
+    }, { role: 'memberA' })
 
     const aggregate = await create(deliveryProject, 'delivery', '等待两个系统评审完成', 'aggregate')
     const direct = await create(deliveryProject, 'delivery', '观察直接规则回放', 'direct')
@@ -230,12 +230,8 @@ async function run({ suffix, actors, api, page }) {
     }
 
     const chainRuns = deliveryRelation.receiverPath + '/runs'
-    await receiver.waitFor(async (path) => {
-      const response = await fetch('/open/v1' + path)
-      if (!response.ok) throw new Error(`Could not read prerequisite receipts: HTTP ${response.status}`)
-      const { items } = await response.json()
-      return items.length > 0 && items.every(({ status, code }) => status === 'skipped' && code === 'prerequisite_unmet')
-    }, chainRuns)
+    await waitForRead(api, chainRuns, ({ items }) =>
+      items.length > 0 && items.every(({ status, code }) => status === 'skipped' && code === 'prerequisite_unmet'))
     assert.equal(nodeState(await api('GET', aggregatePath + '/node-flow'), 'aggregate'), 'active')
     for (const [index, { request, review }] of sources.entries()) {
       const initialRunIds = (await api('GET', chainRuns, undefined, { role: 'memberA' })).items.map(({ id }) => id)
@@ -327,10 +323,26 @@ async function run({ suffix, actors, api, page }) {
     return api('PATCH', path, { revision: record.revision, status: 'done' }, { status })
   }
 
-  function confirm(path, flow, nodeId, role, status) {
-    return api('POST', path + '/node-flow/nodes/' + nodeId + ':act', {
-      action: 'confirm', revision: flow.revision, attempt: flow.nodes.find((node) => node.nodeId === nodeId).attempt,
-    }, { role, status })
+  async function submitVotes(path) {
+    // Pending opinions stay private. Withdraw the final vote while the gate is closed,
+    // then submit it again once every linked prerequisite is complete.
+    const revision = (await api('GET', path)).revision
+    const first = await enqueueNode(api, path, 'review', { role: 'memberA' })
+    const afterFirst = await api('GET', path + '/node-flow')
+    assert.equal(nodeState(afterFirst, 'review'), 'active')
+    assert.deepEqual(afterFirst.nodes[0].confirmedMemberIds, [])
+    const last = await enqueueNode(api, path, 'review')
+    assert.equal(first.expiresAt, undefined)
+    assert.equal(last.expiresAt, undefined)
+    return async () => {
+      const current = await api('GET', path + '/node-flow')
+      assert.equal(nodeState(current, 'review'), 'active')
+      assert.deepEqual(current.nodes[0].confirmedMemberIds, [])
+      assert.equal(current.nodes[0].attempt, afterFirst.nodes[0].attempt)
+      assert.equal((await api('GET', path)).revision, revision)
+      const endpoint = '/projects/' + targetProject.id + '/record-node-intents/' + last.id + ':withdraw'
+      assert.deepEqual(await api('POST', endpoint, undefined, { status: 202 }), last)
+    }
   }
 
   function nodeState(flow, nodeId) {
@@ -338,47 +350,11 @@ async function run({ suffix, actors, api, page }) {
   }
 
   function waitForCompletion(path, nodeId) {
-    return receiver.waitFor(async (path, nodeId) => {
-      const response = await fetch('/open/v1' + path + '/node-flow')
-      if (!response.ok) throw new Error(`Could not read node flow: HTTP ${response.status}`)
-      const flow = await response.json()
-      return flow.nodes.some((node) => node.nodeId === nodeId && node.state === 'completed') && flow
-    }, path, nodeId)
+    return waitForRead(api, path + '/node-flow', flow => nodeState(flow, nodeId) === 'completed')
   }
 
   function waitReceipt(code, existingIds = [], receiptPath = runs) {
-    return receiver.waitFor(async (path, code, existingIds) => {
-      const response = await fetch('/open/v1' + path)
-      return response.ok && (await response.json()).items.some((item) => item.code === code && !existingIds.includes(item.id))
-    }, receiptPath, code, existingIds)
-  }
-
-  function configureRule(index, name, workflow, actionLabel, action, nodeSource = false) {
-    return addFlowRule(index, {
-      name, mode: '推进前置条件', sourceWorkflow: nodeSource ? '子项节点评审' : '子项验收流程',
-      trigger: nodeSource ? '节点完成' : undefined, sourceAction: nodeSource ? '子项评审' : '待处理 → 已通过',
-      targetWorkflow: workflow, targetLabel: actionLabel, targetAction: action,
-    })
-  }
-
-  async function addFlowRule(index, { name, mode, sourceWorkflow, trigger, sourceAction, targetWorkflow, targetLabel, targetAction }) {
-    const scope = '[aria-label="流程规则 ' + index + '"]'
-    await receiver.click(dialog + ' button', '新增流程规则')
-    await receiver.field('流程规则名称', name, scope)
-    if (mode) await receiver.pick('规则方式', mode, false, scope)
-    await receiver.pick('来源工作流', sourceWorkflow, false, scope)
-    if (trigger) await receiver.pick('触发事件', trigger, false, scope)
-    await receiver.pick(trigger ? '来源节点' : '来源状态流转', sourceAction, false, scope)
-    await receiver.pick('目标工作流', targetWorkflow, false, scope)
-    await receiver.pick(targetLabel, targetAction, false, scope)
-  }
-
-  async function openRelationFlows(space) {
-    await receiver.navigate()
-    await receiver.click('aside button', '空间配置')
-    await receiver.pick('当前空间', space.name)
-    await receiver.click(spaceTabs, '跨空间关联')
-    await receiver.click('button', '配置方向联动')
-    await receiver.click(dialog + ' [role="tab"]', '流程联动')
+    return waitForRead(api, receiptPath, ({ items }) =>
+      items.some(item => item.code === code && !existingIds.includes(item.id)))
   }
 }

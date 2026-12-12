@@ -11,7 +11,7 @@
 
 ## Quick Bootstrap
 
-1. Clone all three repositories side-by-side under one parent folder (`aster/`).
+1. Clone `aster-infra` and `aster-server` side by side under `aster/` for [API acceptance](../README.md#local-api-acceptance). The client checkout is optional.
 2. Open `aster.code-workspace` in VS Code / Antigravity for unified multi-root search, Go/TS tooling, and LF formatting.
 3. Start local PostgreSQL 17:
    ```bash
@@ -20,7 +20,7 @@
    ```
 4. Optional profiles:
    - Event bus (Kafka 4.1): `docker compose --profile event-bus up -d`
-   - Full containerized stack (PostgreSQL + `aster-server` + `aster-web`): `docker compose --profile fullstack up --build`
+   - Containerized API (PostgreSQL + `aster-server`): `docker compose --profile fullstack up --build`
 
 ## Cross-Repo Contract Flow
 

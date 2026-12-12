@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict'
-import { startPilot } from './harness.mjs'
+import { createProject, startPilot } from './harness.mjs'
 
-const pilot = await startPilot('work-calendar')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('work-calendar'))
 
-async function run({ suffix, api, page, actors }) {
+async function run({ suffix, api, actors }) {
   const calendarPath = '/tenant/work-calendar'
   const baseline = await api('GET', calendarPath)
-  assert.equal(baseline.revision, 0)
+  assert.deepEqual(baseline.rules, [])
   assert.equal(baseline.canEdit, true)
   assert.deepEqual(baseline.workingWeekdays, [1, 2, 3, 4, 5])
   assert.equal((await api('GET', calendarPath, undefined, { role: 'memberA' })).canEdit, false)
@@ -27,26 +22,32 @@ async function run({ suffix, api, page, actors }) {
   const period = { startDate: '2026-12-04', endDate: '2026-12-08' }
   await api('POST', calendarPath + ':preview', { ...period, calendar: draftCalendar }, { role: 'memberA', status: 403 })
   const candidate = await api('POST', calendarPath + ':preview', { ...period, calendar: draftCalendar })
-  assert.equal(candidate.revision, 0)
+  assert.equal(candidate.revision, baseline.revision)
   assert.deepEqual(candidate.days.map(({ working }) => working), [true, true, false, false, true])
-  assert.equal((await api('GET', calendarPath)).revision, 0)
+  assert.equal((await api('GET', calendarPath)).revision, baseline.revision)
   const published = await api('PUT', calendarPath, draftCalendar)
-  assert.equal(published.revision, 1)
+  assert.equal(published.revision, baseline.revision + 1)
   const staleCalendar = await api('PUT', calendarPath, draftCalendar, { status: 409 })
   assert.equal(staleCalendar.code, 'stale_work_calendar_revision')
   const dates = await api('POST', calendarPath + ':preview', period, { role: 'memberA' })
-  assert.equal(dates.revision, 1)
+  assert.equal(dates.revision, baseline.revision + 1)
   assert.deepEqual(dates.days, candidate.days)
 
-  const admin = await page()
-  await admin.navigate()
-  await admin.click('aside button', '企业工作日历')
-  await admin.field('预览开始日期', period.startDate)
-  await admin.field('预览结束日期', period.endDate)
-  await admin.click('button', '预览日历')
-  await admin.waitFor(() => [...document.querySelectorAll('[aria-label="工作日历预览"] tbody tr')].some((row) =>
-    row.innerText.includes('2026-12-05') && row.innerText.includes('工作日')))
+  try {
+    await verifyTemplateDates(api, actors, suffix, published, baseline)
+  } finally {
+    const current = await api('GET', calendarPath)
+    if (current.revision === published.revision) await restoreCalendar(api, published, baseline)
+  }
+}
 
+function restoreCalendar(api, published, baseline) {
+  return api('PUT', '/tenant/work-calendar', {
+    revision: published.revision, workingWeekdays: baseline.workingWeekdays, rules: baseline.rules ?? [],
+  })
+}
+
+async function verifyTemplateDates(api, actors, suffix, published, baseline) {
   const space = await api('POST', '/spaces', { name: '计划空间 ' + suffix })
   const templateName = '发布项目模板 ' + suffix
   const template = await api('POST', '/templates', {
@@ -70,9 +71,7 @@ async function run({ suffix, api, page, actors }) {
   })
   const release = await api('POST', draftPath + ':publish', { draftRevision: draft.draftRevision })
   const setup = { name: '工作日排期 ' + suffix, spaceId: space.id, templateId: template.id, templateRevision: release.revision }
-  const projectPreview = await api('POST', '/projects:preview', setup)
-  assert.equal(projectPreview.canCreate, true)
-  const project = await api('POST', '/projects', { ...setup, previewHash: projectPreview.previewHash })
+  const project = await createProject(api, setup)
   const projectPath = '/projects/' + project.id
   await api('PUT', projectPath + '/members/' + actors.memberA, { role: 'editor' })
   await api('PUT', projectPath + '/members/' + actors.viewer, { role: 'viewer' })
@@ -86,7 +85,7 @@ async function run({ suffix, api, page, actors }) {
   const finish = { anchorDate: '2026-12-10', scheduleDirection: 'backward' }
   await api('POST', templateAction(forward, 'preview-schedule'), start, { role: 'viewer', status: 403 })
   const plan = await api('POST', templateAction(forward, 'preview-schedule'), start, { role: 'memberA' })
-  assert.equal(plan.calendarRevision, 1)
+  assert.equal(plan.calendarRevision, published.revision)
   assert.deepEqual(plan.items.map(({ itemId, schedule }) => [itemId, schedule.startDate, schedule.dueDate]), [
     ['release', '2026-12-10', '2026-12-10'], ['build', '2026-12-08', '2026-12-09'],
     ['qa', '2026-12-08', '2026-12-08'], ['design', '2026-12-04', '2026-12-05'],
@@ -98,55 +97,37 @@ async function run({ suffix, api, page, actors }) {
     ['qa', '2026-12-09', '2026-12-09'], ['design', '2026-12-04', '2026-12-05'],
   ])
 
-  const editor = await page('memberA')
-  await editor.navigate()
-  await editor.pick('当前项目', project.name)
-  await editor.click('button.record-name', forward.title)
-  await editor.click('button', '套用任务模板')
-  const dialog = '.mantine-Modal-content[role="dialog"]'
-  await editor.pick('排期方式', '按计划开始日正排', false, dialog)
-  await editor.field('计划开始日期', start.anchorDate, dialog)
-  await editor.click(dialog + ' button', '预览排期')
-  await editor.waitFor(() => [...document.querySelectorAll('[aria-label="任务排期预览"] tbody tr')].some((row) =>
-    row.innerText.includes('方案设计') && row.innerText.includes('2026-12-05')))
-  await editor.click(dialog + ' button', '套用模板')
-  await editor.hasText('已关联 4 项模板子任务')
   const applied = await api('POST', templateAction(forward, 'apply'), {
     ...start, expectedCalendarRevision: plan.calendarRevision, expectedConfigRevision: plan.configRevision,
   }, { role: 'memberA' })
-  assert.equal(applied.calendarRevision, 1)
+  assert.equal(applied.calendarRevision, published.revision)
   assert.deepEqual(applied.items.map(({ title, schedule }) => [title, schedule]), plan.items.map(({ title, schedule }) => [title, schedule]))
   const byTitle = Object.fromEntries(applied.items.map((item) => [item.title, item]))
   assert.deepEqual(byTitle['发布确认'].predecessorIds.toSorted(), [byTitle['研发实现'].id, byTitle['质量检查'].id].toSorted())
 
-  for (let index = 0; index < 3; index++) await admin.buttonByName('移除日历规则 1')
-  await admin.click('button', '保存工作日历')
-  await admin.hasText('企业工作日历已保存。')
-  const nextCalendar = await api('GET', calendarPath)
-  assert.equal(nextCalendar.revision, 2)
-  assert.deepEqual(nextCalendar.rules, [])
-  const invalidated = await api('POST', templateAction(backward, 'apply'), { ...finish, expectedCalendarRevision: 1 }, { role: 'memberA', status: 409 })
+  const nextCalendar = await restoreCalendar(api, published, baseline)
+  assert.equal(nextCalendar.revision, published.revision + 1)
+  assert.deepEqual(nextCalendar.rules, baseline.rules ?? [])
+  const invalidated = await api('POST', templateAction(backward, 'apply'), { ...finish, expectedCalendarRevision: published.revision }, { role: 'memberA', status: 409 })
   assert.equal(invalidated.code, 'stale_work_calendar_revision')
-  const retry = await api('POST', templateAction(forward, 'apply'), { ...start, expectedCalendarRevision: 2 }, { role: 'memberA' })
-  assert.equal(retry.calendarRevision, 1)
+  const retry = await api('POST', templateAction(forward, 'apply'), { ...start, expectedCalendarRevision: nextCalendar.revision }, { role: 'memberA' })
+  assert.equal(retry.calendarRevision, published.revision)
   assert.deepEqual(retry.items.map(({ id, schedule }) => [id, schedule]), applied.items.map(({ id, schedule }) => [id, schedule]))
-  const created = await createParent('建项时生成排期任务', { id: 'release-pack', ...start, expectedCalendarRevision: 2 })
+  const created = await createParent('建项时生成排期任务', { id: 'release-pack', ...start, expectedCalendarRevision: nextCalendar.revision })
   const childIDs = created.taskTemplateApplication?.taskIds
   assert.equal(childIDs?.length, 4)
   const children = await Promise.all(childIDs.map((id) => api('GET', projectPath + '/records/' + id, undefined, { role: 'memberA' })))
   const design = children.find(({ title }) => title === '方案设计')
   assert.equal(design.schedule.dueDate, '2026-12-07')
   await verifyTemplatePredecessorScheduleLinks({
-    api, admin, editor, space, templateName, draftPath, release, project, projectPath, config,
+    api, templateName, draftPath, release, projectPath, config,
     createParent, templateAction, start, finish, nextCalendar, forward, applied,
   })
-  admin.assertHealthy()
-  editor.assertHealthy()
   console.log('work calendar: verified ordered holidays, template date linkage in both directions, guarded adoption and replay')
 }
 
 async function verifyTemplatePredecessorScheduleLinks({
-  api, admin, editor, space, templateName, draftPath, release, project, projectPath, config,
+  api, templateName, draftPath, release, projectPath, config,
   createParent, templateAction, start, finish, nextCalendar, forward, applied,
 }) {
   const member = { role: 'memberA' }
@@ -162,26 +143,11 @@ async function verifyTemplatePredecessorScheduleLinks({
   const oldFlags = await flags(forward)
   assert.deepEqual([...oldFlags.values()], [true, true])
 
-  await admin.navigate()
-  await admin.click('aside button', '项目模板')
-  await admin.pick('当前空间', space.name)
-  await admin.buttonByName('编辑草稿 ' + templateName)
-  await admin.click('[aria-label="模板配置"] [role="tab"]', '项目配置')
-  await admin.click('[aria-label="模板项目配置"] [role="tab"]', '任务模板', true)
-  const target = '[aria-label="任务模板 发布工序"] [aria-label="子任务 发布确认"]'
-  const checkbox = (name) => target + ' input[type="checkbox"][aria-label="联动排期 ' + name + '"]'
-  await admin.waitFor((selector) => document.querySelector(selector)?.checked === true, checkbox('质量检查'))
-  await admin.waitFor((selector) => {
-    const input = document.querySelector(selector)
-    if (!input?.checked || input.disabled) return false
-    input.click()
-    return true
-  }, checkbox('研发实现'))
-  await admin.waitFor((selector) => document.querySelector(selector)?.checked === false, checkbox('研发实现'))
-  await admin.click('button', '保存草稿')
-  await admin.hasText('已保存草稿修订')
-  const saved = await api('GET', draftPath)
   const itemFrom = (templates) => templates.find(({ id }) => id === 'release-pack').items.find(({ id }) => id === 'release')
+  const draft = await api('GET', draftPath)
+  const taskTemplates = draft.configuration.taskTemplates
+  itemFrom(taskTemplates).scheduleExcludedPredecessorIds = ['build']
+  const saved = await api('PUT', draftPath, { draftRevision: draft.draftRevision, name: templateName, taskTemplates })
   const savedItem = itemFrom(saved.configuration.taskTemplates)
   assert.deepEqual(savedItem.dependsOn, ['build', 'qa'])
   assert.deepEqual(savedItem.scheduleExcludedPredecessorIds, ['build'])
@@ -207,19 +173,6 @@ async function verifyTemplatePredecessorScheduleLinks({
     ['release', '2026-12-10', '2026-12-10'], ['build', '2026-12-09', '2026-12-10'],
     ['qa', '2026-12-09', '2026-12-09'], ['design', '2026-12-07', '2026-12-08'],
   ])
-  await editor.navigate()
-  await editor.pick('当前项目', project.name)
-  await editor.click('button.record-name', futureParent.title)
-  await editor.click('button', '套用任务模板')
-  const dialog = '.mantine-Modal-content[role="dialog"]'
-  await editor.hasText('仅约束流转')
-  await editor.pick('排期方式', '按计划开始日正排', false, dialog)
-  await editor.field('计划开始日期', start.anchorDate, dialog)
-  await editor.click(dialog + ' button', '预览排期')
-  await editor.waitFor(() => [...document.querySelectorAll('[aria-label="任务排期预览"] tbody tr')].some((row) =>
-    row.innerText.includes('发布确认') && row.innerText.includes('2026-12-09')))
-  await editor.click(dialog + ' button', '套用模板')
-  await editor.hasText('已关联 4 项模板子任务')
   const result = await api('POST', templateAction(futureParent, 'apply'), {
     ...start, expectedConfigRevision: newPreview.configRevision, expectedCalendarRevision: nextCalendar.revision,
   }, member)
@@ -229,7 +182,10 @@ async function verifyTemplatePredecessorScheduleLinks({
   const expected = new Map([[tasks['研发实现'].id, false], [tasks['质量检查'].id, true]])
   assert.deepEqual(await flags(futureParent), expected)
 
-  const move = (task, status, code = 200) => api('PATCH', recordPath(task.id), { revision: task.revision, status }, { ...member, status: code })
+  const move = async (task, status, code = 200) => {
+    const { revision } = await api('GET', recordPath(task.id), undefined, member)
+    return api('PATCH', recordPath(task.id), { revision, status }, { ...member, status: code })
+  }
   for (const title of ['方案设计', '质量检查']) {
     await move(await move(tasks[title], 'in_progress'), 'done')
   }

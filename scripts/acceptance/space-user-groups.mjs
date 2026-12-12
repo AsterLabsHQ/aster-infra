@@ -1,16 +1,9 @@
 import assert from 'node:assert/strict'
 import { createProjectWithDefinition, startPilot } from './harness.mjs'
 
-const tab = '[aria-label="空间配置栏目"] [role="tab"]'
-const dialog = '.mantine-Modal-content[role="dialog"]'
-const pilot = await startPilot('space-user-groups')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('space-user-groups'))
 
-async function run({ api, page, suffix, actors }) {
+async function run({ api, suffix, actors }) {
   const space = await api('POST', '/spaces', { name: '空间用户组 ' + suffix })
   const other = await api('POST', '/spaces', { name: '其他空间 ' + suffix })
   const spacePath = '/spaces/' + space.id
@@ -22,25 +15,13 @@ async function run({ api, page, suffix, actors }) {
     ['admin', [actors.admin]], ['member', [actors.admin]],
   ])
 
-  const added = await api('PUT', rosterPath + '/' + actors.memberA, { role: 'member' })
+  await api('PUT', rosterPath + '/' + actors.memberA, { role: 'member' })
   await api('PUT', rosterPath + '/' + actors.viewer, { role: 'member' })
   await api('GET', directoryPath, undefined, { role: 'viewer', status: 403 })
   await api('POST', directoryPath, { name: '空间外人员', memberIds: [actors.memberB] }, { status: 400 })
 
-  const admin = await page()
-  await admin.navigate()
-  await admin.click('aside button', '空间配置')
-  await admin.pick('当前空间', space.name)
-  await admin.click(tab, '用户组管理')
-  await admin.hasText('系统用户组')
-  await admin.hasText('3 位有效成员')
   const name = '发布审核组'
-  await admin.click('button', '新建用户组')
-  await admin.field('用户组名称', name, dialog)
-  await admin.pick('组成员', added.name, false, dialog)
-  await admin.click(dialog + ' button', '保存用户组')
-  await admin.hasText('已保存用户组「' + name + '」')
-
+  await api('POST', directoryPath, { name, memberIds: [actors.memberA] })
   const group = (await api('GET', directoryPath)).customGroups.find((item) => item.name === name)
   assert.ok(group?.id)
   assert.equal(group.spaceId, space.id)
@@ -67,14 +48,11 @@ async function run({ api, page, suffix, actors }) {
   assert.equal((await readAs(privatePath, 'memberA')).id, privateItem.id)
   assert.equal((await readAs(itemPath, 'viewer')).values.review, undefined)
   await readAs(privatePath, 'viewer', 404)
-  const written = await api('PATCH', itemPath, { revision: item.revision, values: { review: '已审核' } }, { role: 'memberA' })
+  const written = await api('PATCH', itemPath, { revision: (await readAs(itemPath, 'memberA')).revision, values: { review: '已审核' } }, { role: 'memberA' })
   assert.equal(written.values.review, '已审核')
 
   const setActive = async (active, expectedRevision) => {
-    await admin.buttonByName('管理用户组 ' + name)
-    await admin.click(dialog + ' label', '启用用户组')
-    await admin.click(dialog + ' button', '保存用户组')
-    await admin.hasText('已保存用户组「' + name + '」')
+    await api('PUT', groupPath, { name, active, revision: expectedRevision - 1, memberIds: [actors.memberA] })
     const saved = await api('GET', groupPath)
     assert.equal(saved.active, active)
     assert.equal(saved.revision, expectedRevision)
@@ -84,7 +62,7 @@ async function run({ api, page, suffix, actors }) {
   await setActive(false, group.revision + 1)
   await readAs(privatePath, 'memberA', 404)
   assert.equal((await readAs(itemPath, 'memberA')).values.review, undefined)
-  await api('PATCH', itemPath, { revision: written.revision, values: { review: '已撤权' } }, { role: 'memberA', status: 403 })
+  await api('PATCH', itemPath, { revision: (await readAs(itemPath, 'memberA')).revision, values: { review: '已撤权' } }, { role: 'memberA', status: 403 })
   await api('PUT', groupPath, { name, active: true, revision: group.revision, memberIds: [actors.memberA] }, { status: 409 })
 
   await setActive(true, group.revision + 2)
@@ -98,7 +76,6 @@ async function run({ api, page, suffix, actors }) {
   await readAs(privatePath, 'memberA', 404)
   assert.equal((await readAs(itemPath, 'memberA')).values.review, undefined)
   await copyTemplateWithGroupMapping(api, space.id, project.id, group.id, suffix)
-  admin.assertHealthy()
   console.log('PASS space-user-groups: system projection, scoped group, live revocation, safe rejoin, explicit template mapping')
 }
 
@@ -116,7 +93,9 @@ async function createRestrictedProject(api, spaceId, groupId, suffix) {
 
 async function copyTemplateWithGroupMapping(api, spaceId, projectId, sourceGroupId, suffix) {
   const global = await api('POST', '/tenant/permission-groups', { name: '通用审核组 ' + suffix, memberIds: [] })
-  const template = await api('POST', '/templates', { projectId, name: '带空间组的模板 ' + suffix })
+  const capture = await api('GET', '/projects/' + projectId + '/template-capture-preview')
+  assert.ok(capture.previewHash)
+  const template = await api('POST', '/templates', { projectId, capturePreviewHash: capture.previewHash, name: '带空间组的模板 ' + suffix })
   const input = {
     name: '映射权限后的项目 ' + suffix, spaceId, templateId: template.id,
     groupMappings: { [sourceGroupId]: global.id },

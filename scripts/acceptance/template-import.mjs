@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { startPilot } from './harness.mjs'
+import { publishTemplate, startPilot } from './harness.mjs'
 
 const uuidV7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -10,14 +10,9 @@ const workflow = (id, name) => ({
   id, key: id, name, initialStatusId: 'todo', statuses: [{ id: 'todo', name: '待开始', category: 'todo' }], transitions: [],
 })
 
-const pilot = await startPilot('template-import')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('template-import'))
 
-async function run({ suffix, api, page }) {
+async function run({ suffix, api }) {
   const alphaSpace = await api('POST', '/spaces', { name: `资产来源 ${suffix}` })
   const targetSpace = await api('POST', '/spaces', { name: `联合交付 ${suffix}` })
   const alphaName = `资产模板 ${suffix}`
@@ -34,7 +29,7 @@ async function run({ suffix, api, page }) {
       name, draftRevision: blank.draftRevision,
       definition: { ...blank.definition, ...definitions }, ...configuration,
     })
-    const release = await api('POST', path + ':publish', { draftRevision: draft.draftRevision })
+    const release = await publishTemplate(api, path, draft.draftRevision)
     assert.equal(release.revision, 1)
     return { ...template, draft, path }
   }
@@ -54,7 +49,7 @@ async function run({ suffix, api, page }) {
       types: [{ ...alpha.draft.definition.types[0], name: '新版资产' }],
     },
   })
-  assert.equal((await api('POST', alpha.path + ':publish', { draftRevision: alphaSecond.draftRevision })).revision, 2)
+  assert.equal((await publishTemplate(api, alpha.path, alphaSecond.draftRevision)).revision, 2)
 
   const numbering = [{ id: 'delivery-series', prefix: 'DLV', typeIds: ['delivery', 'delivery-task'] }]
   const beta = await createSource(targetSpace, betaName, {
@@ -75,75 +70,48 @@ async function run({ suffix, api, page }) {
       conditions: [{ fieldId: 'score', equals: '通过' }], action: { kind: 'set_fields', values: { score: '通过审核' } } }],
   })
 
-  const admin = await page('admin')
-  await admin.navigate()
-  await admin.click('main button', '配置项目模板')
-  await admin.pick('当前空间', targetSpace.name)
-  await admin.click('button', '新建模板')
-  await admin.field('模板名称', targetName)
-  await admin.click('button', '创建模板草稿')
-  await admin.hasText(`编辑模板草稿 · ${targetName}`)
-  const target = (await api('GET', '/templates/drafts')).items.find(item => item.name === targetName)
-  assert.ok(target)
-  const draftPath = `/templates/${target.id}/draft`
-
-  await admin.field('模板说明', '从指定版本引入资产与交付配置。')
-  await admin.waitFor(() => [...document.querySelectorAll('button')].some(button =>
-    button.getClientRects().length && button.innerText.trim() === '从已发布模板导入' && button.disabled))
-  await admin.click('button', '保存草稿')
-  await admin.hasText('已保存草稿修订')
+  const target = await api('POST', '/templates', { name: targetName, spaceId: targetSpace.id, draftOnly: true })
+  assert.ok(target.id)
+  assert.equal(target.spaceId, targetSpace.id)
+  const draftPath = '/templates/' + target.id + '/draft'
   const before = await api('GET', draftPath)
   assert.deepEqual(before.definition.types, [])
-
-  async function chooseSource(space, name, revision) {
-    await admin.click('button', '从已发布模板导入')
-    await admin.hasText('导入配置到模板草稿')
-    await admin.pick('来源空间', space.name)
-    await admin.pick('来源模板', name)
-    await admin.pick('来源模板版本', `版本 ${revision}`, true)
-  }
-  const chooseComponent = (name, prefix = false) => admin.pick('模板配置项', name, prefix)
-  const preview = () => admin.click('button', '预览导入')
-  const confirm = () => admin.click('button', '写入模板草稿')
-  const waitForRevision = async revision => {
-    await admin.waitFor(() => ![...document.querySelectorAll('[role="dialog"]')].some(dialog =>
-      dialog.getClientRects().length && dialog.innerText.includes('导入配置到模板草稿')))
-    const current = await api('GET', draftPath)
-    assert.equal(current.draftRevision, revision)
+  const preview = options => api('POST', draftPath + ':preview-template-import', options)
+  async function confirm(options, result) {
+    assert.equal(result.canImport, true, JSON.stringify(result.validationIssue))
+    assert.ok(result.previewHash)
+    const current = await api('POST', draftPath + ':import-template', { ...options, previewHash: result.previewHash })
+    assert.equal(current.draftRevision, options.expectedDraftRevision + 1)
     return current
   }
-
-  await chooseSource(alphaSpace, alphaName, 2)
-  await chooseComponent('资产清单', true)
-  await preview()
-  await admin.hasText('新版资产')
-  await admin.pick('来源模板版本', '版本 1', true)
-  await admin.waitFor(() => [...document.querySelectorAll('button')].some(button =>
-    button.getClientRects().length && button.innerText.trim() === '写入模板草稿' && button.disabled))
-  await chooseComponent('资产清单', true)
-  await preview()
-  await admin.hasText('待制作资产')
+  const moduleImport = {
+    sourceTemplateId: alpha.id, sourceTemplateRevision: 1, expectedDraftRevision: before.draftRevision,
+    selections: [{ kind: 'module', id: 'assets-module' }],
+  }
+  const newer = await preview({ ...moduleImport, sourceTemplateRevision: 2 })
+  assert.ok(newer.items.some(item => item.kind === 'type' && item.name === '新版资产'))
+  const pinned = await preview(moduleImport)
+  assert.ok(pinned.items.some(item => item.kind === 'sharedView' && item.name === '待制作资产'))
+  assert.notEqual(pinned.previewHash, newer.previewHash)
   assert.equal((await api('GET', draftPath)).draftRevision, before.draftRevision)
-  await confirm()
-  const first = await waitForRevision(before.draftRevision + 1)
+  const first = await confirm(moduleImport, pinned)
   assert.deepEqual(first.definition.types.map(item => item.name), ['资产'])
   assert.equal(first.configuration.modules[0].defaultViewId, first.sharedViews[0].sourceId)
   assert.equal(first.sharedViews[0].statusId, 'todo')
   assert.deepEqual(first.sharedViews[0].columns, ['score'])
 
-  await chooseSource(targetSpace, betaName, 1)
-  await chooseComponent('交付工序', true)
-  await chooseComponent('自动标记交付', true)
-  await preview()
-  await admin.hasText('评分 的目标名称')
-  await admin.waitFor(() => [...document.querySelectorAll('button')].some(button =>
-    button.getClientRects().length && button.innerText.trim() === '写入模板草稿' && button.disabled))
+  const deliveryImport = {
+    sourceTemplateId: beta.id, sourceTemplateRevision: 1, expectedDraftRevision: first.draftRevision,
+    selections: [{ kind: 'taskTemplate', id: 'delivery-pack' }, { kind: 'automationTemplate', id: 'auto-delivery' }],
+  }
+  const conflict = await preview(deliveryImport)
+  assert.equal(conflict.canImport, false)
+  assert.ok(conflict.items.some(item => item.kind === 'field' && item.id === 'score' && item.action === 'conflict'))
   assert.deepEqual(await api('GET', draftPath), first)
-  await admin.field('评分 的目标键', 'delivery_score')
-  await admin.field('评分 的目标名称', '交付评分')
-  await preview()
-  await confirm()
-  const combined = await waitForRevision(first.draftRevision + 1)
+  const resolved = {
+    ...deliveryImport, renames: [{ kind: 'field', id: 'score', targetKey: 'delivery_score', targetName: '交付评分' }],
+  }
+  const combined = await confirm(resolved, await preview(resolved))
   const field = combined.definition.fields.find(item => item.key === 'delivery_score')
   assert.ok(field)
   assert.deepEqual(combined.definition.types.map(item => item.name).sort(), ['交付任务', '交付单', '资产'].sort())
@@ -156,11 +124,8 @@ async function run({ suffix, api, page }) {
   assert.equal(betaRelease.definition.fields[0].id, 'score')
   assert.deepEqual(betaRelease.configuration.recordNumberSeries, numbering)
 
-  await admin.click('button', '发布预检')
-  await admin.hasText('发布预检通过')
-  await admin.click('button', '发布模板')
-  await admin.click('button', '确认发布')
-  await admin.hasText(`已发布「${targetName}」版本 1`)
+  const release = await publishTemplate(api, draftPath, combined.draftRevision)
+  assert.equal(release.revision, 1)
   const projectInput = {
     name: `组合模板项目 ${suffix}`, spaceId: targetSpace.id, templateId: target.id, templateRevision: 1,
     templateParts: ['modules', 'sharedViews', 'taskTemplates', 'automationTemplates'],
@@ -180,7 +145,7 @@ async function run({ suffix, api, page }) {
   assert.equal(config.taskTemplates[0].items[0].values[field.id], '待验收')
   assert.equal(config.automationTemplates[0].action.values[field.id], '通过审核')
   const projectPath = `/projects/${project.id}`
-  const numberedConfig = await api('PUT', `${projectPath}/configuration`, { ...config, recordNumberSeries: numbering })
+  const numberedConfig = await api('PUT', `${projectPath}/configuration`, { revision: config.revision, recordNumberSeries: numbering })
   assert.deepEqual(numberedConfig.recordNumberSeries, numbering)
   const createDelivery = () => api('POST', `${projectPath}/records`, { typeId: 'delivery', title: '验收交付单' }, {
     headers: { 'Idempotency-Key': `${suffix}-delivery` },
@@ -203,6 +168,5 @@ async function run({ suffix, api, page }) {
   const links = await api('GET', `${projectPath}/records/${task.id}/links`)
   assert.ok(links.items.some(item => item.relationId === 'delivery-tasks' && item.record.id === delivery.id))
   assert.deepEqual((await api('GET', `${projectPath}/automation-rules`)).items, [])
-  admin.assertHealthy()
-  console.log('template import: composed two exact source releases in browser, resolved field conflict, validated remapped dependencies and published an adoptable template')
+  console.log('template import: composed two exact source releases, resolved field conflict, validated remapped dependencies and published an adoptable template')
 }

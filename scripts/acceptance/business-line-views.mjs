@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict'
-import { startPilot } from './harness.mjs'
+import { publishTemplate, startPilot } from './harness.mjs'
+import { createFromTemplate } from './business-helpers.mjs'
 
-const pilot = await startPilot('business-line-views')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('business-line-views'))
 
-async function run({ suffix, api, actors, page }) {
+async function run({ suffix, api, actors }) {
   const space = await api('POST', '/spaces', { name: '视图空间 ' + suffix })
   const directoryPath = '/spaces/' + space.id + '/business-lines'
   const lines = [
@@ -28,10 +24,9 @@ async function run({ suffix, api, actors, page }) {
       types: [{ id: 'issue', key: 'issue', name: '事项', roleIds: [], workflowIds: [], fieldBindings: [] }],
     },
   })
-  const release = await api('POST', draftPath + ':publish', { draftRevision: draft.draftRevision })
+  const release = await publishTemplate(api, draftPath, draft.draftRevision)
   const input = { name: '使用业务线视图 ' + suffix, spaceId: space.id, templateId: template.id, templateRevision: release.revision }
-  const preview = await api('POST', '/projects:preview', input)
-  const project = await api('POST', '/projects', { ...input, previewHash: preview.previewHash })
+  const project = await createFromTemplate(api, input)
   const base = '/projects/' + project.id
   await api('PUT', base + '/members/' + actors.viewer, { role: 'viewer' })
   const create = (title, businessLineId) => api('POST', base + '/records', { typeId: 'issue', title, businessLineId })
@@ -44,35 +39,13 @@ async function run({ suffix, api, actors, page }) {
     items: lines.map(line => line.id === 'verification' ? { ...line, active: false } : line),
   })
 
-  async function selectProject(tab) {
-    await tab.navigate()
-    await tab.pick('当前项目', input.name)
-    await tab.hasText('客户交付记录')
-  }
-  async function visible(tab, included, excluded) {
-    await tab.waitFor((included, excluded) => {
-      const table = document.querySelector('.records-panel table')
-      return table && included.every(title => table.innerText.includes(title)) &&
-        excluded.every(title => !table.innerText.includes(title))
-    }, included, excluded)
-  }
-  const admin = await page()
-  await selectProject(admin)
-  await visible(admin, [parent.title, historical.title, other.title, unassigned.title], [])
-  await admin.buttonByName('筛选业务线')
-  await admin.pick('业务线筛选方式', '按可复用路由键')
-  await admin.pick('选择路由键', 'customer-delivery')
-  await admin.click('label', '包含下级业务线')
-  await admin.click('label', '包含未分配业务线')
-  await admin.buttonByName('筛选业务线')
-  await visible(admin, [parent.title, historical.title, unassigned.title], [other.title])
-  await admin.click('button', '保存为视图')
-  const scope = '[role="dialog"]'
+  const all = await api('GET', base + '/records')
+  assert.deepEqual(new Set(all.items.map(({ id }) => id)), new Set([parent.id, historical.id, other.id, unassigned.id]))
   const nameOfView = '交付及历史子线'
-  await admin.field('视图名称', nameOfView, scope)
-  await admin.pick('可见范围', '共享视图', false, scope)
-  await admin.click(scope + ' button', '保存视图')
-  await admin.hasText('已保存视图「' + nameOfView + '」')
+  const businessLineFilter = { routingKeys: ['customer-delivery'], includeDescendants: true, includeUnassigned: true }
+  const filtered = await api('POST', base + '/records:query', { businessLineFilter })
+  assert.deepEqual(new Set(filtered.items.map(({ id }) => id)), new Set([parent.id, historical.id, unassigned.id]))
+  await api('POST', base + '/views', { name: nameOfView, visibility: 'shared', mode: 'list', businessLineFilter })
   const { items } = await api('GET', base + '/views')
   const saved = items.find(view => view.name === nameOfView)
   assert.ok(saved)
@@ -80,11 +53,7 @@ async function run({ suffix, api, actors, page }) {
   const queried = await api('POST', base + '/records:query', { viewId: saved.id }, { role: 'viewer' })
   assert.deepEqual(new Set(queried.items.map(({ id }) => id)), new Set([parent.id, historical.id, unassigned.id]))
 
-  const viewer = await page('viewer')
-  await selectProject(viewer)
-  await viewer.pick('已保存视图', nameOfView)
-  await visible(viewer, [parent.title, historical.title, unassigned.title], [other.title])
-  admin.assertHealthy()
-  viewer.assertHealthy()
-  console.log('business line views: verified browser save and reopen, descendants, archived assignments, unassigned records and server query agreement')
+  const reopened = await api('GET', base + '/views/' + saved.id, undefined, { role: 'viewer' })
+  assert.deepEqual(reopened.businessLineFilter, businessLineFilter)
+  console.log('business line views: saved and reopened a shared view with descendants, archived assignments and unassigned records')
 }

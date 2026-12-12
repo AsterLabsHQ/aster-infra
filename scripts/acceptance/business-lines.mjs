@@ -1,12 +1,7 @@
 import assert from 'node:assert/strict'
-import { startPilot } from './harness.mjs'
+import { publishTemplate, startPilot } from './harness.mjs'
 
-const pilot = await startPilot('business-lines')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('business-lines'))
 
 async function run({ suffix, api, actors }) {
   const space = await api('POST', '/spaces', { name: '交付空间 ' + suffix })
@@ -49,7 +44,7 @@ async function run({ suffix, api, actors }) {
   })
   assert.equal(simulation.workflowId, 'research')
   assert.equal(simulation.businessLineId, 'discovery')
-  const release = await api('POST', draftPath + ':publish', { draftRevision: draft.draftRevision })
+  const release = await publishTemplate(api, draftPath, draft.draftRevision)
   const config = { name: '交付项目 ' + suffix, spaceId: space.id, templateId: template.id, templateRevision: release.revision }
   const preflight = await api('POST', '/projects:preview', config)
   assert.equal(preflight.canCreate, true)
