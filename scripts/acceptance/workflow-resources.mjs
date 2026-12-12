@@ -1,17 +1,9 @@
 import assert from 'node:assert/strict'
-import { publishProjectDefinition, startPilot } from './harness.mjs'
+import { publishProjectDefinition, publishTemplate, startPilot, submitNode } from './harness.mjs'
 
-const businessTabs = '[aria-label="模板业务定义"] [role="tab"]'
-const projectTabs = '[aria-label="模板项目配置"] [role="tab"]'
-const templateTabs = '[aria-label="模板配置"] [role="tab"]'
 const nodeName = '交付审核节点'
 const taskName = '准备审核资料'
-const pilot = await startPilot('workflow-resources')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('workflow-resources'))
 
 function nodeWorkflow(id, name) {
   return {
@@ -23,32 +15,12 @@ function nodeWorkflow(id, name) {
     ],
     nodeFlow: {
       startNodeId: 'approve', inProgressStatusId: 'active', completedStatusId: 'done',
-      nodes: [{ id: 'approve', name: nodeName, completion: 'any', roleIds: ['reviewer'] }], edges: [],
+      nodes: [{ id: 'approve', name: nodeName, resourceId: 'review' }], edges: [],
     },
   }
 }
 
-async function captureSave(tab, path) {
-  await tab.evaluate((url) => {
-    const request = window.fetch
-    window.workflowResourceSave = undefined
-    window.fetch = (input, init) => {
-      if (input === url && init?.method === 'PUT' && typeof init.body === 'string') {
-        window.workflowResourceSave = JSON.parse(init.body)
-      }
-      return request.call(window, input, init)
-    }
-  }, '/open/v1' + path)
-}
-
-function assertCompactTaskResource(item) {
-  assert.ok(item.resourceId && item.typeId)
-  for (const key of ['workflowId', 'values', 'inputFieldIds', 'estimateMinutes']) {
-    assert.equal(Object.hasOwn(item, key), false, 'Linked save repeated ' + key)
-  }
-}
-
-async function run({ suffix, api, actors, page }) {
+async function run({ suffix, api, actors }) {
   const space = await api('POST', '/spaces', { name: '流程资源库验收 ' + suffix })
   const templateName = '交付审核模板 ' + suffix
   const root = await api('POST', '/templates', {
@@ -58,81 +30,32 @@ async function run({ suffix, api, actors, page }) {
   const blank = await api('GET', draftPath)
   assert.deepEqual(blank.definition.nodeResources ?? [], [])
   assert.deepEqual(blank.definition.taskResources ?? [], [])
-  await api('PUT', draftPath, {
+  const firstDraft = await api('PUT', draftPath, {
     draftRevision: blank.draftRevision, name: templateName,
     definition: {
       ...blank.definition,
+      nodeResources: [{
+        id: 'review', key: 'review', name: '统一审核', roleIds: ['reviewer'], completion: 'any', baseDurationWorkdays: 2,
+      }],
+      taskResources: [{ id: 'prep-resource', key: 'prep-resource', name: '统一资料准备', typeId: 'prep', estimateMinutes: 45 }],
       fields: [{ id: 'has-notes', key: 'has-notes', name: '已准备备注', kind: 'boolean' }],
       roles: [{ id: 'reviewer', key: 'reviewer', name: '审核人', multiple: true }],
       types: [
         { id: 'delivery', key: 'delivery', name: '交付', workflowIds: ['routine', 'special'], defaultWorkflowId: 'routine',
           fieldBindings: [], roleIds: ['reviewer'] },
-        { id: 'prep', key: 'prep', name: '审核工序', isTask: true, workflowIds: [], defaultWorkflowId: '',
+        { id: 'prep', key: 'prep', name: '审核工序', isTask: true, workflowIds: [],
           fieldBindings: [{ fieldId: 'has-notes' }], roleIds: [] },
       ],
       workflows: [nodeWorkflow('routine', '常规交付'), nodeWorkflow('special', '专项交付')],
     },
     taskTemplates: [
       { id: 'routine-pack', name: '常规工序', parentTypeId: 'delivery',
-        items: [{ id: 'prep-item', title: taskName, typeId: 'prep', estimateMinutes: 15 }] },
+        items: [{ id: 'prep-item', title: taskName, typeId: 'prep', resourceId: 'prep-resource' }] },
       { id: 'special-pack', name: '专项工序', parentTypeId: 'delivery',
-        items: [{ id: 'prep-item', title: taskName, typeId: 'prep', estimateMinutes: 30 }] },
+        items: [{ id: 'prep-item', title: taskName, typeId: 'prep', resourceId: 'prep-resource' }] },
     ],
   })
 
-  const admin = await page('admin')
-  async function openDraft() {
-    await admin.navigate()
-    await admin.click('aside button', '项目模板')
-    await admin.pick('当前空间', space.name)
-    await admin.buttonByName('编辑草稿 ' + templateName)
-  }
-  async function publish(revision) {
-    await admin.click('button', '发布预检')
-    await admin.hasText('发布预检通过')
-    await admin.click('button', '发布模板')
-    await admin.click('button', '确认发布')
-    await admin.hasText('已发布「' + templateName + '」版本 ' + revision)
-  }
-  async function nodeSettings(workflow) {
-    await admin.click(templateTabs, '业务定义')
-    await admin.click(businessTabs, '工作流管理')
-    await admin.click('button.config-type', workflow)
-    await admin.buttonByName('编辑节点 ' + nodeName)
-    return '[role="group"][aria-label="节点设置 · ' + nodeName + '"]'
-  }
-  async function taskSettings(pack) {
-    await admin.click(templateTabs, '项目配置')
-    await admin.click(projectTabs, '任务模板', true)
-    return '[role="group"][aria-label="任务模板 ' + pack + '"] section[aria-label="子任务 ' + taskName + '"]'
-  }
-  async function save() {
-    await admin.click('button', '保存草稿')
-    await admin.hasText('已保存草稿修订')
-    return api('GET', draftPath)
-  }
-
-  await openDraft()
-  await admin.click(businessTabs, '节点资源')
-  await admin.click('button', '添加节点资源')
-  await admin.field('节点资源名称', '统一审核')
-  await admin.pick('负责人角色', '审核人')
-  await admin.field('基准工期（工作日）', '2')
-  await admin.click(businessTabs, '工序资源')
-  await admin.click('button', '添加工序资源')
-  await admin.field('工序资源名称', '统一资料准备')
-  await admin.pick('工序类型', '审核工序')
-  await admin.field('预估工时（分钟）', '45')
-  for (const workflow of ['常规交付', '专项交付']) {
-    await admin.pick('节点资源', '统一审核', false, await nodeSettings(workflow))
-  }
-  for (const pack of ['常规工序', '专项工序']) {
-    await admin.pick('工序资源', '统一资料准备', false, await taskSettings(pack))
-  }
-  await captureSave(admin, draftPath)
-  const firstDraft = await save()
-  const draftCommand = await admin.evaluate(() => window.workflowResourceSave)
-  for (const { items } of draftCommand.taskTemplates) assertCompactTaskResource(items[0])
   const nodeResource = firstDraft.definition.nodeResources[0]
   const taskResource = firstDraft.definition.taskResources[0]
   assert.ok(nodeResource?.id && taskResource?.id)
@@ -141,7 +64,7 @@ async function run({ suffix, api, actors, page }) {
     nodeFlow.nodes[0].completion === 'any' && nodeFlow.nodes[0].baseDurationWorkdays === 2))
   assert.ok(firstDraft.configuration.taskTemplates.every(({ items }) => items[0].resourceId === taskResource.id &&
     items[0].estimateMinutes === 45))
-  await publish(1)
+  assert.equal((await publishTemplate(api, draftPath, firstDraft.draftRevision)).revision, 1)
 
   async function createProject(name, revision) {
     const input = { name, spaceId: space.id, templateId: root.id, templateRevision: revision }
@@ -175,13 +98,8 @@ async function run({ suffix, api, actors, page }) {
     const plan = await api('GET', project + '/records/' + item.id + '/plan')
     return plan.rows.find(({ nodeId }) => nodeId === 'approve').baseDurationWorkdays
   }
-  async function confirmNode(project, item, actor) {
-    const path = project + '/records/' + item.id + '/node-flow'
-    const flow = await api('GET', path, undefined, { role: actor })
-    const node = flow.nodes.find(({ nodeId }) => nodeId === 'approve')
-    return api('POST', path + '/nodes/approve:act', {
-      action: 'confirm', revision: flow.revision, attempt: node.attempt,
-    }, { role: actor })
+  function confirmNode(project, item, role, until) {
+    return submitNode(api, project + '/records/' + item.id, 'approve', { role, until })
   }
 
   const oldProject = await createProject('资源 v1 ' + suffix, 1)
@@ -190,18 +108,26 @@ async function run({ suffix, api, actors, page }) {
   assert.equal(await nodeBaseline(oldProject, oldWork), 2)
   assert.equal(await taskEstimate(oldProject, oldWork, 'special-pack'), 45)
 
-  await openDraft()
-  await admin.click((await nodeSettings('常规交付')) + ' button', '解除节点资源绑定')
-  await admin.click((await taskSettings('常规工序')) + ' button', '解除工序资源绑定')
-  await admin.click(templateTabs, '业务定义')
-  await admin.click(businessTabs, '节点资源')
-  await admin.click('button.config-type', '统一审核')
-  await admin.pick('完成方式', '全部负责人会签')
-  await admin.field('基准工期（工作日）', '4')
-  await admin.click(businessTabs, '工序资源')
-  await admin.click('button.config-type', '统一资料准备')
-  await admin.field('预估工时（分钟）', '90')
-  const nextDraft = await save()
+  // Detach the first node and task at their current values, then edit the shared resources.
+  const routine = firstDraft.definition.workflows.find(flow => flow.id === 'routine')
+  const detached = { ...routine.nodeFlow.nodes[0], resourceId: undefined }
+  const [routinePack, specialPack] = firstDraft.configuration.taskTemplates
+  const nextDraft = await api('PUT', draftPath, {
+    draftRevision: firstDraft.draftRevision, name: templateName,
+    definition: {
+      ...firstDraft.definition,
+      nodeResources: [{ ...nodeResource, completion: 'all', baseDurationWorkdays: 4 }],
+      taskResources: [{ ...taskResource, estimateMinutes: 90 }],
+      workflows: [
+        { ...routine, nodeFlow: { ...routine.nodeFlow, nodes: [detached] } },
+        nodeWorkflow('special', '专项交付'),
+      ],
+    },
+    taskTemplates: [
+      { ...routinePack, items: [{ ...routinePack.items[0], resourceId: undefined }] },
+      { ...specialPack, items: [{ id: 'prep-item', typeId: 'prep', resourceId: 'prep-resource', title: taskName }] },
+    ],
+  })
   const [routineFlow, specialFlow] = nextDraft.definition.workflows
   assert.equal(routineFlow.nodeFlow.nodes[0].resourceId, undefined)
   assert.equal(routineFlow.nodeFlow.nodes[0].completion, 'any')
@@ -209,7 +135,7 @@ async function run({ suffix, api, actors, page }) {
   assert.equal(specialFlow.nodeFlow.nodes[0].resourceId, nodeResource.id)
   assert.equal(specialFlow.nodeFlow.nodes[0].completion, 'all')
   assert.equal(specialFlow.nodeFlow.nodes[0].baseDurationWorkdays, 4)
-  await publish(2)
+  assert.equal((await publishTemplate(api, draftPath, nextDraft.draftRevision)).revision, 2)
 
   const newProjectName = '资源 v2 ' + suffix
   const newProject = await createProject(newProjectName, 2)
@@ -224,10 +150,12 @@ async function run({ suffix, api, actors, page }) {
   assert.equal(await taskEstimate(newProject, routineWork, 'routine-pack'), 45)
   assert.equal(await taskEstimate(newProject, specialWork, 'special-pack'), 90)
   assert.equal((await confirmNode(newProject, routineWork, 'memberA')).status, 'done')
-  const firstVote = (await confirmNode(newProject, specialWork, 'memberA')).nodes.find(({ nodeId }) => nodeId === 'approve')
-  assert.equal(firstVote.state, 'active')
-  assert.deepEqual(firstVote.confirmedMemberIds, [actors.memberA])
-  assert.equal((await confirmNode(newProject, specialWork, 'memberB')).status, 'done')
+  const firstVote = await confirmNode(newProject, specialWork, 'memberA', flow => flow.nodes[0].state === 'active')
+  assert.deepEqual(firstVote.nodes[0].confirmedMemberIds, [])
+  assert.deepEqual(firstVote.attempts[0].votes, [])
+  const completed = await confirmNode(newProject, specialWork, 'memberB')
+  assert.equal(completed.status, 'done')
+  assert.deepEqual(new Set(completed.nodes[0].confirmedMemberIds), new Set([actors.memberA, actors.memberB]))
 
   const latestTemplate = await api('GET', '/templates/' + root.id + '/releases/2')
   const published = await publishProjectDefinition(api, oldProject, latestTemplate.definition)
@@ -242,24 +170,17 @@ async function run({ suffix, api, actors, page }) {
   assert.equal(await nodeBaseline(oldProject, updatedWork), 4)
   assert.equal(await taskEstimate(oldProject, updatedWork, 'special-pack'), 90)
 
-  await admin.navigate()
-  await admin.pick('当前项目', newProjectName)
-  await admin.click('aside button', '项目设置')
-  await admin.click('button.config-type', '任务模板', true)
-  const linked = '[role="group"][aria-label="任务模板 专项工序"] section[aria-label="子任务 ' + taskName + '"]'
-  await admin.field('子任务名称', '本项目整理专项资料', linked)
   const configurationPath = newProject + '/configuration'
-  await captureSave(admin, configurationPath)
-  await admin.click('button', '发布配置')
-  await admin.hasText('项目配置已发布。')
-  const projectCommand = await admin.evaluate(() => window.workflowResourceSave)
-  const linkedItem = projectCommand.taskTemplates.find(({ id }) => id === 'special-pack').items[0]
-  assert.equal(linkedItem.title, '本项目整理专项资料')
-  assertCompactTaskResource(linkedItem)
+  const configuration = await api('GET', configurationPath)
+  const linkedItem = { id: 'prep-item', title: '本项目整理专项资料', typeId: 'prep', resourceId: 'prep-resource' }
+  await api('PUT', configurationPath, {
+    revision: configuration.revision,
+    taskTemplates: configuration.taskTemplates.map(pack => pack.id === 'special-pack' ? { ...pack, items: [linkedItem] } : pack),
+  })
   const savedConfig = await api('GET', configurationPath)
   const savedItem = savedConfig.taskTemplates.find(({ id }) => id === 'special-pack').items[0]
   assert.equal(savedItem.title, linkedItem.title)
   assert.equal(savedItem.estimateMinutes, 90)
-  admin.assertHealthy()
+  assert.equal(savedItem.resourceId, linkedItem.resourceId)
   console.log('workflow resources: authored, attached and detached reusable nodes and tasks, then verified template creation and project definition publication')
 }

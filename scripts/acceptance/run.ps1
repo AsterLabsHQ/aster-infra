@@ -1,28 +1,49 @@
 param(
-    [ValidateSet('all', 'auth-bootstrap', 'template-import', 'compound-fields', 'formula-fields', 'conditional-task-templates', 'conditional-workflows', 'conditional-role-defaults', 'workflow-resources', 'cross-space-paths', 'cross-space-sync', 'cross-space-flow', 'cross-space-flow-node', 'cross-space-flow-prerequisite', 'cross-space-node-sync', 'node-assignees', 'node-assignee-defaults', 'node-personal-plan', 'node-tasks', 'node-dynamic-plan', 'node-date-coverage', 'node-date-linkage', 'milestone-node', 'panorama-views', 'work-calendar', 'milestone-joint-schedule', 'node-date-change-linkage', 'template-date-rules', 'shared-plan-draft', 'generated-plan-deliverables', 'record-plan', 'business-lines', 'business-line-node-grants', 'business-line-forms', 'business-line-authoring', 'business-line-views', 'business-line-management', 'business-line-detail-forms', 'business-line-role-defaults', 'business-line-role-appearance', 'record-role-appearance', 'automation-deadlines', 'automation-collection', 'automation-status-transition', 'space-settings', 'work-item-type-lifecycle', 'space-user-groups', 'record-links', 'field-help', 'detail-relation-views', 'detail-relation-actions', 'cross-project-query')][string]$Scenario = 'all',
-    [string]$BrowserPath = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
-    [int]$WebPort = 5174,
-    [int]$ApiPort = 8081,
-    [int]$DebugPort = 9237,
+    [string]$Scenario = 'all',
+    [ValidateRange(1, 65535)][int]$ApiPort = 8081,
     [string]$ServerRoot = (Join-Path $PSScriptRoot '../../../aster-server'),
-    [string]$WebRoot = (Join-Path $PSScriptRoot '../../../aster-web'),
     [switch]$ExternalWorkflowWorker
 )
 
 $ErrorActionPreference = 'Stop'
+$scenarios = @(
+    'auth-bootstrap', 'content', 'software',
+    'template-import', 'compound-fields', 'formula-fields',
+    'conditional-task-templates', 'conditional-workflows', 'conditional-role-defaults',
+    'workflow-resources', 'cross-space-fields', 'cross-space-links',
+    'cross-space-paths', 'cross-space-sync', 'cross-space-flow',
+    'cross-space-flow-node', 'cross-space-flow-prerequisite', 'cross-space-node-sync',
+    'node-assignees', 'node-assignee-defaults', 'node-personal-plan',
+    'node-tasks', 'node-dynamic-plan', 'node-date-coverage',
+    'node-date-linkage', 'milestone-node', 'panorama-views',
+    'work-calendar', 'milestone-joint-schedule', 'node-date-change-linkage',
+    'template-date-rules', 'shared-plan-draft', 'generated-plan-deliverables',
+    'record-plan', 'business-lines', 'business-line-node-grants',
+    'business-line-forms', 'business-line-authoring', 'business-line-views',
+    'business-line-management', 'business-line-detail-forms', 'business-line-role-defaults',
+    'business-line-role-appearance', 'record-role-appearance', 'automation-deadlines',
+    'automation-collection', 'automation-status-transition', 'space-settings',
+    'work-item-type-lifecycle', 'space-user-groups', 'record-links',
+    'field-help', 'detail-relation-views', 'detail-relation-actions',
+    'cross-project-query'
+)
+$selected = @($Scenario.Split(',') | ForEach-Object { $_.Trim() })
+if ($Scenario -eq 'all') { $selected = $scenarios }
+foreach ($name in $selected) {
+    if ($name -cnotin $scenarios) { throw "Unknown acceptance scenario '$name'. Choose all or $($scenarios -join ', ')" }
+}
+
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $runId = [Guid]::NewGuid().ToString('N').Substring(0, 12)
 $runtime = Join-Path $repo ".ones-acceptance-$runId"
 $database = "ones_acceptance_$runId"
 $processes = @()
-$browserProcess = $null
 $serviceLogs = @()
 $createdDatabase = $false
 $failed = $false
 $previousEnv = @{}
 $nodePath = (Get-Command node).Source
 $server = (Resolve-Path -LiteralPath $ServerRoot).Path
-$frontend = (Resolve-Path -LiteralPath $WebRoot).Path
 $apiListener = "127.0.0.1:$ApiPort"
 $apiOrigin = ([Uri]"http://$apiListener").GetLeftPart([UriPartial]::Authority)
 $apiAuthority = ([Uri]$apiOrigin).Authority
@@ -66,20 +87,15 @@ function Write-PilotServiceFailures {
     }
 }
 
-if (!(Test-Path -LiteralPath $BrowserPath -PathType Leaf)) { throw "Browser executable not found at $BrowserPath" }
-$ports = @($WebPort..($WebPort + 3)) + @($ApiPort, $DebugPort)
-if (($ports | Sort-Object -Unique).Count -ne $ports.Count) { throw 'Acceptance ports must be distinct' }
-foreach ($port in $ports) {
-    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
-    try { $listener.Start() } finally { $listener.Stop() }
-}
+$listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $ApiPort)
+try { $listener.Start() } finally { $listener.Stop() }
+$processOptions = @{ PassThru = $true }
+if ($IsWindows) { $processOptions.WindowStyle = 'Hidden' }
 
 Push-Location $repo
 try {
     New-Item -ItemType Directory -Path $runtime | Out-Null
-    $browserProfile = Join-Path $runtime 'browser'
-    $binary = Join-Path $runtime 'ones-acceptance.exe'
-    $assets = Join-Path $runtime 'assets'
+    $binary = Join-Path $runtime $(if ($IsWindows) { 'ones-acceptance.exe' } else { 'ones-acceptance' })
     $databasePort = if ($env:ONES_POSTGRES_PORT) { $env:ONES_POSTGRES_PORT } else { '55432' }
     $databasePassword = if ($env:ONES_POSTGRES_PASSWORD) { $env:ONES_POSTGRES_PASSWORD } else { 'ones_local' }
     $encodedPassword = [Uri]::EscapeDataString($databasePassword)
@@ -88,8 +104,6 @@ try {
     Set-PilotEnvironment 'ONES_PRIMARY_DOMAIN' $apiAuthority
     Set-PilotEnvironment 'ONES_AUTH_TRUSTED_PROXY_CIDRS' $null
     Set-PilotEnvironment 'ONES_DATABASE_URL' "postgres://ones:${encodedPassword}@127.0.0.1:${databasePort}/${database}?sslmode=disable"
-    Set-PilotEnvironment 'ONES_ACCEPTANCE_CDP_URL' "http://127.0.0.1:$DebugPort"
-    Set-PilotEnvironment 'ONES_ACCEPTANCE_OAUTH_URL' "$apiOrigin/oauth/token"
     $workflowWorkerMode = if ($ExternalWorkflowWorker) { 'external' } else { 'inline' }
     Set-PilotEnvironment 'ONES_WORKFLOW_JOBS' $workflowWorkerMode
     Set-PilotEnvironment 'ONES_WEBHOOK_SIGNING_KEY' $null
@@ -99,14 +113,6 @@ try {
         go build -mod=readonly -o $binary ./cmd/ones
         if ($LASTEXITCODE) { throw 'Backend build failed' }
     } finally { Pop-Location }
-    Push-Location $frontend
-    try {
-        & $nodePath node_modules/typescript/bin/tsc -b
-        if ($LASTEXITCODE) { throw 'Frontend type check failed' }
-        & $nodePath node_modules/vite/bin/vite.js build --outDir $assets --emptyOutDir
-        if ($LASTEXITCODE) { throw 'Frontend build failed' }
-    } finally { Pop-Location }
-
     docker compose exec -T postgres createdb -U ones $database
     if ($LASTEXITCODE) { throw 'Could not create the acceptance database' }
     $createdDatabase = $true
@@ -128,15 +134,15 @@ try {
     Set-PilotEnvironment 'ONES_HTTP_ADDR' $apiListener
     $apiLog = Join-Path $runtime 'api.stderr.log'
     $serviceLogs += $apiLog
-    $processes += Start-Process -FilePath $binary -ArgumentList @('serve') -WindowStyle Hidden -PassThru -RedirectStandardError $apiLog
+    $processes += Start-Process -FilePath $binary -ArgumentList @('serve') @processOptions -RedirectStandardError $apiLog
     Wait-PilotHttp "$apiOrigin/healthz" | Out-Null
 
     $admin = Complete-PilotSetup $apiOrigin $initialSetup
-    $roles = @(@{ settings = 'ADMIN'; session = $admin })
+    $members = @{ admin = $admin }
     $fixtures = @(
-        @{ settings = 'MEMBER_A'; login = 'acceptance-member-a'; name = '评审成员甲' },
-        @{ settings = 'MEMBER_B'; login = 'acceptance-member-b'; name = '评审成员乙' },
-        @{ settings = 'VIEWER'; login = 'acceptance-viewer'; name = '观察成员' }
+        @{ role = 'memberA'; login = 'acceptance-member-a'; name = '评审成员甲' },
+        @{ role = 'memberB'; login = 'acceptance-member-b'; name = '评审成员乙' },
+        @{ role = 'viewer'; login = 'acceptance-viewer'; name = '观察成员' }
     )
     $csrf = @{ 'X-CSRF-Token' = $admin.identity.csrfToken }
     foreach ($fixture in $fixtures) {
@@ -147,74 +153,56 @@ try {
             -Headers $csrf -WebSession $admin.webSession
         $session = Complete-PilotSetup $apiOrigin $invitation.token
         if ($session.identity.memberId -ne $member.id) { throw 'Fixture session has the wrong member identity' }
-        $roles += @{ settings = $fixture.settings; session = $session }
+        $members[$fixture.role] = $session
     }
-    Set-PilotEnvironment 'ONES_ACCEPTANCE_ADMIN_MEMBER_ID' $admin.identity.memberId
+    # Pass the per-member cookies only to the scenario process, through stdin.
+    $sessions = @{}
+    foreach ($role in $members.Keys) {
+        $member = $members[$role]
+        $sessions[$role] = @{
+            id = $member.identity.memberId
+            cookie = $member.cookie
+            csrf = $member.identity.csrfToken
+        }
+    }
+    $credentials = @{ origin = $apiOrigin; sessions = $sessions } | ConvertTo-Json -Depth 4 -Compress
 
     if ($ExternalWorkflowWorker) {
         $workerLog = Join-Path $runtime 'workflow.stderr.log'
         $serviceLogs += $workerLog
-        $workflowWorker = Start-Process -FilePath $binary -ArgumentList @('run-workflow-jobs') -WindowStyle Hidden -PassThru -RedirectStandardError $workerLog
+        $workflowWorker = Start-Process -FilePath $binary -ArgumentList @('run-workflow-jobs') @processOptions -RedirectStandardError $workerLog
         $processes += $workflowWorker
     }
 
-    for ($index = 0; $index -lt $roles.Count; $index++) {
-        $role = $roles[$index]
-        $web = $WebPort + $index
-        $origin = "http://127.0.0.1:$web"
-        Set-PilotEnvironment 'API_PROXY_TARGET' $apiOrigin
-        Set-PilotEnvironment "ONES_ACCEPTANCE_$($role.settings)_URL" $origin
-        Set-PilotEnvironment "ONES_ACCEPTANCE_$($role.settings)_ID" $role.session.identity.memberId
-        Set-PilotEnvironment 'ONES_ACCEPTANCE_FIXTURE_COOKIE' $role.session.cookie
-        Set-PilotEnvironment 'ONES_ACCEPTANCE_FIXTURE_CSRF' $role.session.identity.csrfToken
-        $preview = Join-Path $PSScriptRoot 'preview-config.mjs'
-        $processes += Start-Process -FilePath $nodePath -WorkingDirectory $frontend `
-            -ArgumentList @('node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', [string]$web,
-                '--outDir', ('"{0}"' -f $assets), '--config', ('"{0}"' -f $preview)) `
-            -WindowStyle Hidden -PassThru
-        $identity = Wait-PilotHttp "$origin/open/v1/me"
-        if ($identity.id -ne $role.session.identity.memberId) { throw "Unexpected member on $origin" }
-    }
-    Set-PilotEnvironment 'ONES_ACCEPTANCE_FIXTURE_COOKIE' $null
-    Set-PilotEnvironment 'ONES_ACCEPTANCE_FIXTURE_CSRF' $null
-
-    $browserProcess = Start-Process -FilePath $BrowserPath -WindowStyle Hidden -PassThru `
-        -ArgumentList @("--user-data-dir=`"$browserProfile`"", '--headless=new', '--disable-gpu', '--disable-extensions', '--no-first-run', `
-            '--remote-debugging-address=127.0.0.1', "--remote-debugging-port=$DebugPort", 'about:blank')
-    Wait-PilotHttp "http://127.0.0.1:$DebugPort/json/version" | Out-Null
+    $failures = @()
     $automationWorkerStarted = $false
-    foreach ($name in @('auth-bootstrap', 'template-import', 'compound-fields', 'formula-fields', 'conditional-task-templates', 'conditional-workflows', 'conditional-role-defaults', 'workflow-resources', 'cross-space-paths', 'cross-space-sync', 'cross-space-flow', 'cross-space-flow-node', 'cross-space-flow-prerequisite', 'cross-space-node-sync', 'node-assignees', 'node-assignee-defaults', 'node-personal-plan', 'node-tasks', 'node-dynamic-plan', 'node-date-coverage', 'node-date-linkage', 'milestone-node', 'panorama-views', 'work-calendar', 'milestone-joint-schedule', 'node-date-change-linkage', 'template-date-rules', 'shared-plan-draft', 'generated-plan-deliverables', 'record-plan', 'business-lines', 'business-line-node-grants', 'business-line-forms', 'business-line-authoring', 'business-line-views', 'business-line-management', 'business-line-detail-forms', 'business-line-role-defaults', 'business-line-role-appearance', 'record-role-appearance', 'automation-deadlines', 'automation-collection', 'automation-status-transition', 'space-settings', 'work-item-type-lifecycle', 'space-user-groups', 'record-links', 'field-help', 'detail-relation-views', 'detail-relation-actions', 'cross-project-query')) {
-        if ($Scenario -ne 'all' -and $Scenario -ne $name) { continue }
+    foreach ($name in $selected) {
         if (!$automationWorkerStarted -and $name -in @('automation-deadlines', 'automation-collection', 'automation-status-transition')) {
             $automationWorkerStarted = $true
             $automationLog = Join-Path $runtime 'automation.stderr.log'
             $serviceLogs += $automationLog
-            $processes += Start-Process -FilePath $binary -ArgumentList @('run-automation') -WindowStyle Hidden -PassThru -RedirectStandardError $automationLog
+            $automationWorker = Start-Process -FilePath $binary -ArgumentList @('run-automation') @processOptions -RedirectStandardError $automationLog
+            $processes += $automationWorker
         }
         Write-Output "Running acceptance scenario: $name"
-        & $nodePath (Join-Path $PSScriptRoot "$name.mjs")
+        $credentials | & $nodePath (Join-Path $PSScriptRoot "$name.mjs")
         if ($LASTEXITCODE) {
             Write-Warning "Acceptance scenario $name exited with code $LASTEXITCODE"
-            Write-PilotServiceFailures
+            $failures += $name
             $failed = $true
         }
     }
+    Write-Output "API acceptance: $($selected.Count - $failures.Count)/$($selected.Count) passed"
+    if ($failures.Count) {
+        Write-Warning "Failed scenarios: $($failures -join ', ')"
+        Write-PilotServiceFailures
+    }
+    if ($automationWorkerStarted -and $automationWorker.HasExited) { throw 'The automation worker exited early' }
     if ($ExternalWorkflowWorker -and $workflowWorker.HasExited) { throw 'The independent workflow worker exited early' }
 } catch {
     Write-PilotServiceFailures
     throw
 } finally {
-    if ($browserProcess) {
-        if (!$browserProcess.HasExited) {
-            # Edge's child processes can hold the isolated profile after the parent stops.
-            & taskkill.exe /PID ([string]$browserProcess.Id) /T /F 2>$null | Out-Null
-        }
-        if (!$browserProcess.WaitForExit(5000)) {
-            Write-Warning 'The isolated browser did not stop within five seconds'
-            $failed = $true
-        }
-        $browserProcess.Dispose()
-    }
     foreach ($process in $processes) {
         if (!$process.HasExited) { Stop-Process -InputObject $process -ErrorAction Continue }
         if (!$process.WaitForExit(5000)) {

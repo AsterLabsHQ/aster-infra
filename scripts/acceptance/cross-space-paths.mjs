@@ -1,19 +1,12 @@
 import assert from 'node:assert/strict'
 import { createProjectWithDefinition, startPilot } from './harness.mjs'
 
-const dialog = '[role="dialog"]'
 const roadmapField = { id: 'selected-roadmap', name: '所属 Roadmap', contexts: ['create', 'detail'], requiredOnCreate: true }
 const iterationField = { id: 'planned-iteration', name: '规划迭代', contexts: ['create', 'detail'], requiredOnCreate: true }
 const requestField = { id: 'linked-request', name: '所属需求', contexts: ['detail'] }
-const iterationSettings = '[aria-label="字段绑定 ' + iterationField.name + '"]'
-const pilot = await startPilot('cross-space-paths')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('cross-space-paths'))
 
-async function run({ suffix, actors, api, page }) {
+async function run({ suffix, actors, api }) {
   async function createSpace(name, typeId, typeName, crossSpaceFields = []) {
     const space = await api('POST', '/spaces', { name: name + ' ' + suffix })
     const spacePath = '/spaces/' + space.id
@@ -83,22 +76,13 @@ async function run({ suffix, actors, api, page }) {
   assert.ok(pathOption, 'Expected a selectable path through the approved Roadmap relations')
   assert.equal(pathOption.viaSpaceId, mediator.space.id)
   assert.equal(pathOption.viaTypeId, mediator.type.id)
-  const pathLabel = `${pathOption.sourceRelationName} → ${pathOption.viaSpaceName} / ${pathOption.viaTypeName} ← ${pathOption.targetRelationName}`
-
-  const admin = await page('admin')
-  async function openBindings() {
-    await admin.navigate()
-    await admin.pick('当前项目', source.project.name)
-    await admin.click('aside button', '项目设置')
-    await admin.click('button.config-type', '跨空间字段绑定')
-  }
-  await openBindings()
-  await admin.pick('绑定 ' + roadmapField.name, sourceHop.name, true)
-  await admin.pick('绑定 ' + iterationField.name, direct.name, true)
-  await admin.click(iterationSettings + ' button', '候选范围', true)
-  await admin.pick('共享关系路径', pathLabel, false, iterationSettings)
-  await admin.click('button', '保存字段绑定')
-  await admin.hasText('已保存跨空间字段绑定。')
+  await api('PUT', bindingsPath, {
+    expectedRevision: unbound.revision,
+    bindings: [
+      { typeId: source.type.id, fieldId: roadmapField.id, relationId: sourceHop.id },
+      { typeId: source.type.id, fieldId: iterationField.id, relationId: direct.id, candidateScope: { sharedPath } },
+    ],
+  })
   const bound = await api('GET', bindingsPath)
   assert.equal(bound.revision, unbound.revision + 1)
   assert.deepEqual(bound.bindings.find(({ fieldId }) => fieldId === iterationField.id)?.candidateScope?.sharedPath, sharedPath)
@@ -114,43 +98,10 @@ async function run({ suffix, actors, api, page }) {
   const eastIDs = [eastIteration.id, secondEastIteration.id].sort()
   assert.deepEqual((await draftCandidates(east)).items.map(({ id }) => id).sort(), eastIDs)
 
-  const editor = await page('memberA')
-  await editor.navigate()
-  await editor.pick('当前项目', source.project.name)
-  await editor.click('button', '新建工作项')
-  await editor.pick('工作项类型', source.type.name, false, dialog)
-  const title = '按路线图规划迭代'
-  await editor.field('名称', title, dialog)
-  const label = (record, endpoint) => record.title + ' · ' + endpoint.project.name
-  await editor.pick(roadmapField.name, label(west, mediator), false, dialog)
-  await editor.pick(iterationField.name, label(westIteration, target), false, dialog)
-  await editor.buttonByName('清除 ' + roadmapField.name, dialog)
-  await editor.pick(roadmapField.name, label(east, mediator), false, dialog)
-  await editor.hasText('路径起点已更改，请重新选择关联工作项。')
-
-  const picker = await editor.waitFor((scope, field) => {
-    const input = [...(document.querySelector(scope)?.querySelectorAll('input') ?? [])].find((element) =>
-      [...(element.labels ?? [])].some((item) => item.innerText.trim().startsWith(field)))
-    if (!input || input.value) return false
-    input.focus()
-    input.click()
-    if (!input.getAttribute('aria-controls')) {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
-    }
-    return input.id
-  }, dialog, iterationField.name)
-  await editor.waitFor((inputID, expected, selected) => {
-    const list = document.getElementById(document.getElementById(inputID)?.getAttribute('aria-controls'))
-    const choices = [...(list?.querySelectorAll('[role="option"]') ?? [])].filter((item) => item.getClientRects().length)
-    if (JSON.stringify(choices.map((item) => item.innerText.trim()).sort()) !== JSON.stringify(expected)) return false
-    choices.find((item) => item.innerText.trim() === selected).click()
-    return true
-  }, picker, [label(eastIteration, target), label(secondEastIteration, target)].sort(), label(eastIteration, target))
-  await editor.click(dialog + ' button', '创建')
-  await editor.waitFor((label) => [...document.querySelectorAll('button')].some((button) =>
-    button.getClientRects().length && button.getAttribute('aria-label') === label), '解除与 ' + eastIteration.title + ' 的跨空间关联')
-  const record = (await api('GET', source.path + '/records')).items.find((item) => item.title === title)
-  assert.ok(record)
+  const record = await api('POST', source.path + '/records', {
+    typeId: source.type.id, title: '按路线图规划迭代', expectedCrossSpaceFieldBindingsRevision: bound.revision,
+    crossSpaceFieldValues: { ...draftLinks(east), [iterationField.id]: [endpointValue(target, eastIteration)] },
+  }, { role: 'memberA' })
   const sourceRecordPath = recordPath(source, record)
   const storedEdges = () => api('GET', sourceRecordPath + '/cross-space-links', undefined, { role: 'memberA' })
   assert.deepEqual((await storedEdges()).items.map(({ record }) => record.id).sort(), [east.id, eastIteration.id].sort())
@@ -174,25 +125,14 @@ async function run({ suffix, actors, api, page }) {
     fieldId: requestField.id, relationId: direct.id,
     candidateScope: { sharedPath: { sourceRelationId: targetHop.id, targetRelationId: sourceHop.id } },
   }] })
-  const reciprocalOnly = await api('PUT', bindingsPath, { expectedRevision: bound.revision, bindings: bound.bindings.map((binding) =>
-    binding.fieldId === iterationField.id ? { ...binding, candidateScope: {} } : binding) })
+  const clearedBindings = bound.bindings.map(binding =>
+    binding.fieldId === iterationField.id ? { ...binding, candidateScope: {} } : binding)
+  const reciprocalOnly = await api('PUT', bindingsPath, { expectedRevision: bound.revision, bindings: clearedBindings })
   const reciprocalForm = await api('GET', source.path + '/record-types/' + source.type.id + '/create-form', undefined, { role: 'memberA' })
   assert.equal(reciprocalForm.crossSpaceFields.find(({ id }) => id === iterationField.id)?.pathSourceFieldId, undefined)
   assert.deepEqual((await draftCandidates(east)).items.find(({ id }) => id === eastIteration.id)?.pathSourceRelationIds, [sourceHop.id])
 
-  await editor.navigate()
-  await editor.pick('当前项目', source.project.name)
-  await editor.click('button', '新建工作项')
-  await editor.pick('工作项类型', source.type.name, false, dialog)
-  await editor.field('名称', '在对端配置路径的草稿', dialog)
-  await editor.pick(roadmapField.name, label(east, mediator), false, dialog)
-  await editor.pick(iterationField.name, label(eastIteration, target), false, dialog)
-  await editor.buttonByName('清除 ' + roadmapField.name, dialog)
-  await editor.pick(roadmapField.name, label(west, mediator), false, dialog)
-  await editor.hasText('路径起点已更改，请重新选择关联工作项。')
-  await editor.pick(iterationField.name, label(westIteration, target), false, dialog)
-  await editor.click(dialog + ' button', '取消')
-
+  assert.deepEqual((await draftCandidates(west)).items.map(({ id }) => id), [westIteration.id])
   const restored = await api('PUT', bindingsPath, { expectedRevision: reciprocalOnly.revision, bindings: bound.bindings })
 
   await api('POST', targetHop.path + ':revoke', { expectedRevision: targetHop.revision })
@@ -204,17 +144,11 @@ async function run({ suffix, actors, api, page }) {
   await api('DELETE', sourceRecordPath + '/cross-space-links/' + historical.id, undefined, { role: 'memberA', status: 204 })
   assert.deepEqual((await storedEdges()).items.map(({ record }) => record.id), [east.id])
 
-  await openBindings()
-  await admin.hasText('已保存的路径当前不可用，关联会受限。可更换或清除路径。')
   assert.deepEqual((await api('GET', bindingsPath)).bindings.find(({ fieldId }) => fieldId === iterationField.id)?.candidateScope?.sharedPath, sharedPath)
-  await admin.click(iterationSettings + ' button', '清除失效路径')
-  await admin.click('button', '保存字段绑定')
-  await admin.hasText('已保存跨空间字段绑定。')
+  await api('PUT', bindingsPath, { expectedRevision: restored.revision, bindings: clearedBindings })
   const cleared = await api('GET', bindingsPath)
   assert.equal(cleared.revision, restored.revision + 1)
   assert.equal(cleared.bindings.find(({ fieldId }) => fieldId === iterationField.id)?.candidateScope?.sharedPath, undefined)
 
-  admin.assertHealthy()
-  editor.assertHealthy()
   console.log('cross-space paths: approved shared Roadmap, local and reciprocal draft selection, hidden and revoked path checks, historical unlink')
 }

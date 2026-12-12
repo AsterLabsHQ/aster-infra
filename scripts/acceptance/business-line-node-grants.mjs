@@ -1,12 +1,8 @@
 import assert from 'node:assert/strict'
-import { startPilot } from './harness.mjs'
+import { publishTemplate, startPilot, submitNode } from './harness.mjs'
+import { createFromTemplate } from './business-helpers.mjs'
 
-const pilot = await startPilot('business-line-node-grants')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('business-line-node-grants'))
 
 async function run({ suffix, api, actors }) {
   const space = await api('POST', '/spaces', { name: '审批协作空间 ' + suffix })
@@ -48,10 +44,9 @@ async function run({ suffix, api, actors }) {
       }],
     },
   })
-  const release = await api('POST', draftPath + ':publish', { draftRevision: draft.draftRevision })
+  const release = await publishTemplate(api, draftPath, draft.draftRevision)
   const config = { name: '业务线评审 ' + suffix, spaceId: space.id, templateId: template.id, templateRevision: release.revision }
-  const preview = await api('POST', '/projects:preview', config)
-  const project = await api('POST', '/projects', { ...config, previewHash: preview.previewHash })
+  const project = await createFromTemplate(api, config)
   const projectPath = '/projects/' + project.id
   const parentAdmin = { role: 'memberA' }
   const restrictedAdmin = { role: 'memberB' }
@@ -64,25 +59,28 @@ async function run({ suffix, api, actors }) {
   const item = await create()
   const flowPath = (id) => projectPath + '/records/' + id + '/node-flow'
   const node = (flow, id) => flow.nodes.find(({ nodeId }) => nodeId === id)
-  const act = (nodeId, command, options) => api('POST', flowPath(item.id) + '/nodes/' + nodeId + ':act', command, options)
   const hint = node(await api('GET', flowPath(item.id), undefined, parentAdmin), 'prepare')
-  assert.equal(hint.canOverrideConfirmation, true)
-  assert.equal(hint.canConfirm, undefined)
-  const command = { revision: item.revision, attempt: 1, action: 'override_confirm', reason: '代办原因仅写入审计' }
-  const advanced = await act('prepare', command, parentAdmin)
+  assert.equal(hint.canSubmitOverride, true)
+  assert.equal(hint.canSubmit, undefined)
+  const action = 'override_confirm'
+  const reason = '代办原因仅写入审计'
+  const recordPath = projectPath + '/records/' + item.id
+  const advanced = await submitNode(api, recordPath, 'prepare', { ...parentAdmin, action, reason })
   assert.equal(node(advanced, 'review').state, 'active')
-  const forbidden = await act('review', { ...command, revision: advanced.revision }, { ...parentAdmin, status: 403 })
+  const forbidden = await api('POST', flowPath(item.id) + '/nodes/review:act', {
+    revision: hint.submissionRevision, attempt: 1, action, reason,
+  }, { ...parentAdmin, status: 403, headers: { 'Idempotency-Key': suffix + '-forbidden' } })
   assert.equal(forbidden.code, 'business_line_node_override_forbidden')
   const restrictedHint = node(await api('GET', flowPath(item.id), undefined, restrictedAdmin), 'review')
-  assert.equal(restrictedHint.canOverrideConfirmation, true)
+  assert.equal(restrictedHint.canSubmitOverride, true)
   assert.deepEqual(restrictedHint.returnTargetNodeIds, ['prepare'])
-  const completed = await act('review', { ...command, revision: advanced.revision }, restrictedAdmin)
+  const completed = await submitNode(api, recordPath, 'review', { ...restrictedAdmin, action, reason })
   assert.equal(completed.status, 'done')
   assert.deepEqual(completed.attempts.find(({ nodeId }) => nodeId === 'review').votes, [])
 
   await api('PUT', grantsPath('service'), { revision: parentGrant.revision, grants: [] })
   const next = await create()
   const after = node(await api('GET', flowPath(next.id), undefined, parentAdmin), 'prepare')
-  assert.equal(after.canOverrideConfirmation, undefined)
+  assert.equal(after.canSubmitOverride, undefined)
   console.log('business line node grants: verified inherited authority, restricted actions, truthful voting and revocation')
 }

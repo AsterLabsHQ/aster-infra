@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { createProjectWithDefinition, startPilot } from './harness.mjs'
 
-const pilot = await startPilot('detail-relation-actions')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('detail-relation-actions'))
 
-async function run({ actors, api, page, suffix }) {
+async function run({ suffix, actors, api }) {
   const space = await api('POST', '/spaces', { name: '关联操作空间 ' + suffix })
   const rootType = { id: 'issue', key: 'issue', name: '需求', fieldBindings: [], roleIds: [], workflowIds: [], detailFormId: 'issue-detail' }
   const peerType = { id: 'defect', key: 'defect', name: '缺陷', fieldBindings: [{ fieldId: 'bucket' }],
@@ -40,26 +36,8 @@ async function run({ actors, api, page, suffix }) {
   const excluded = await api('POST', records, { typeId: peerType.id, title: '查找这个不符合筛选的缺陷', assigneeIds: [actors.memberA],
     values: { bucket: '排除' } })
   await api('POST', records, { typeId: peerType.id, title: '查找这个受限缺陷', values: { bucket: '纳入' } })
-  const editor = await page('memberA')
-  const viewer = await page('viewer')
-  const openAnchor = async (browser) => {
-    await browser.navigate()
-    await browser.pick('当前项目', project.name)
-    await browser.buttonByName('打开 ' + anchor.title)
-    await browser.hasText('需求关联的缺陷')
-  }
-  await openAnchor(viewer)
-  assert.equal(await viewer.evaluate(() => [...document.querySelectorAll('section.detail-section button')].some(button =>
-    ['关联已有工作项', '新建并关联'].includes(button.innerText.trim()))), false, 'A viewer sees no mutation entry')
-
-  await openAnchor(editor)
-  const modal = '.mantine-Modal-content[role="dialog"]'
+  const member = { role: 'memberA' }
   const anchorLinks = records + '/' + anchor.id + '/links'
-  const widget = (name) => `section[aria-label="${name}"]`
-  const waitForRow = (name, title) => editor.waitFor((selector, title) => !![...document.querySelectorAll(selector + ' tbody button')]
-    .find(button => button.innerText.trim() === title), widget(name), title)
-  await editor.click(widget(views[0].name) + ' button', '关联已有工作项')
-  await editor.field('搜索工作项', '查找这个', modal)
   const candidates = await api('GET', records + '/' + anchor.id + '/link-candidates?' + new URLSearchParams({ viewId: views[0].id, sourceId, search: '查找这个' }),
     undefined, { role: 'memberA' })
   assert.deepEqual(candidates.items.map(({ id }) => id), [existing.id], 'Only the visible candidate satisfying the saved filter is selectable')
@@ -77,30 +55,33 @@ async function run({ actors, api, page, suffix }) {
     ...scope, recordId: existing.id, expectedFormId: 'other-form',
   }, { role: 'memberA', status: 409 })
   assert.equal(changedForm.code, 'stale_record_link_view')
-  await editor.pick('选择工作项', existing.title, false, modal)
-  await editor.click(modal + ' button', '确认关联')
-  await waitForRow(views[0].name, existing.title)
+  await api('POST', anchorLinks, { ...scope, recordId: existing.id }, { role: 'viewer', status: 403 })
+  // A bounded relation requires project administration on the existing anchor.
+  const denied = await api('POST', anchorLinks, { ...scope, recordId: existing.id }, { ...member, status: 403 })
+  assert.equal(denied.code, 'record_link_capacity_forbidden')
+  await api('PUT', path + '/members/' + actors.memberA, { role: 'admin' })
+  const refreshed = await api('GET', records + '/' + anchor.id + '/link-candidates?' +
+    new URLSearchParams({ viewId: views[0].id, sourceId }), undefined, member)
+  await api('POST', anchorLinks, { ...scope, expectedAnchorRevision: refreshed.anchorRevision, recordId: existing.id }, member)
 
-  const createInView = async (view, title, bucket) => {
-    await editor.click(widget(view.name) + ' button', '新建并关联')
-    await editor.hasText('创建时关联 · ' + anchor.title)
-    await editor.field('名称', title, modal)
-    if (bucket !== undefined) await editor.field('纳入标记', bucket, modal)
-    await editor.click(modal + ' button', '创建')
+  const createInView = async (view, title, bucket, status = 201) => {
+    const source = records + '/' + anchor.id + '/related-views/' + view.id + '/sources/' + sourceId
+    const { typeId, expectedConfigRevision, initialLink } = await api('GET', source + '/create-options', undefined, member)
+    assert.equal(typeId, peerType.id)
+    return api('POST', records, {
+      typeId, title, initialLinks: [initialLink], expectedConfigRevision, values: { bucket },
+    }, { ...member, status, headers: { 'Idempotency-Key': randomUUID() } })
   }
   const mismatchedTitle = '不符合筛选应整体回滚'
-  await createInView(views[0], mismatchedTitle, '排除')
-  await editor.hasText('工作项不符合此关联视图的筛选条件')
+  const mismatch = await createInView(views[0], mismatchedTitle, '排除', 409)
+  assert.equal(mismatch.code, 'record_link_view_filter_mismatch')
   const mismatched = await api('POST', records + ':query', { typeIds: [peerType.id], search: mismatchedTitle, fieldIds: [] })
   assert.deepEqual(mismatched.items, [])
-  await editor.click(modal + ' button', '取消')
 
   const createdTitle = '从正向关联视图创建的缺陷'
   await createInView(views[0], createdTitle, '纳入')
-  await waitForRow(views[0].name, createdTitle)
   const inboundTitle = '从反向关联视图创建的缺陷'
   await createInView(views[1], inboundTitle)
-  await waitForRow(views[1].name, inboundTitle)
   const readView = (view) => api('GET', anchorLinks + '?' + new URLSearchParams({ viewId: view.id, sourceId }), undefined, { role: 'memberA' })
   const outbound = (await readView(views[0])).items
   assert.deepEqual(new Set(outbound.map(({ record }) => record.title)), new Set([existing.title, createdTitle]))
@@ -109,13 +90,11 @@ async function run({ actors, api, page, suffix }) {
   assert.deepEqual(inbound.map(({ record, targetId }) => [record.title, targetId]), [[inboundTitle, anchor.id]])
 
   const rejectedTitle = '超过关联上限应整体回滚'
-  await createInView(views[0], rejectedTitle, '纳入')
-  await editor.hasText('此关系的关联数量已达到上限')
+  const limited = await createInView(views[0], rejectedTitle, '纳入', 409)
+  assert.equal(limited.code, 'relation_limit')
   const rejected = await api('POST', records + ':query', { typeIds: [peerType.id], search: rejectedTitle, fieldIds: [] })
   assert.deepEqual(rejected.items, [], 'An admin cannot find an orphan after the association failed')
   assert.equal((await readView(views[0])).items.length, 2)
-  await editor.click(modal + ' button', '取消')
-  await editor.buttonByName('关闭工作项详情')
 
   const batchAnchor = await api('POST', records, { typeId: rootType.id, title: '批量关联动作需求' })
   const secondTarget = await api('POST', records, { typeId: peerType.id, title: '另一批量缺陷', assigneeIds: [actors.memberA], values: { bucket: '纳入' } })
@@ -129,42 +108,27 @@ async function run({ actors, api, page, suffix }) {
   assert.equal(invalidBatch.code, 'record_link_view_filter_mismatch')
   assert.deepEqual((await api('GET', batchRecord + '/links', undefined, { role: 'memberA' })).items, [])
 
-  await editor.navigate()
-  await editor.pick('当前项目', project.name)
-  await editor.buttonByName('打开 ' + batchAnchor.title)
-  await editor.click(widget(views[0].name) + ' button', '关联已有工作项')
-  await editor.field('搜索工作项', '查找这个已有', modal)
-  await editor.pick('选择工作项', existing.title, false, modal)
-  await editor.field('搜索工作项', secondTarget.title, modal)
-  await editor.pick('选择工作项', secondTarget.title, false, modal)
-  await editor.hasText('已选 2 项')
-  await editor.click(modal + ' button', '确认关联')
-  await waitForRow(views[0].name, existing.title)
-  await waitForRow(views[0].name, secondTarget.title)
+  const attached = await api('POST', batchPath, { items: [target(existing), target(secondTarget)], localGuard }, member)
+  assert.deepEqual(attached.items.map(({ recordId }) => recordId), [existing.id, secondTarget.id])
   const replay = await api('POST', batchPath, { items: [target(existing), target(secondTarget)], localGuard }, { role: 'memberA' })
   assert.deepEqual(replay.items.map(({ recordId }) => recordId), [existing.id, secondTarget.id])
   assert.equal((await api('GET', batchRecord + '/links', undefined, { role: 'memberA' })).items.length, 2)
 
   const adjustAnchor = await api('POST', records, { typeId: rootType.id, title: '需要调整字段的关联需求' })
   const adjustRecord = records + '/' + adjustAnchor.id
-  await editor.navigate()
-  await editor.pick('当前项目', project.name)
-  await editor.buttonByName('打开 ' + adjustAnchor.title)
-  await editor.click(widget(views[0].name) + ' button', '关联已有工作项')
-  await editor.click(modal + ' button', '按 ID 添加')
-  await editor.field('工作项 ID', excluded.id, modal)
-  await editor.click(modal + ' button', '加入已选')
-  await editor.click(modal + ' button', '预览关联变更')
-  await editor.waitFor((selector, title) => {
-    const preview = document.querySelector(selector + ' [aria-label="字段变更预览"]')?.innerText
-    return preview?.includes(title) && preview.includes('纳入标记') && preview.includes('排除') && preview.includes('纳入')
-  }, modal, excluded.title)
+  const options = await api('GET', adjustRecord + '/link-candidates?' + new URLSearchParams({ viewId: views[0].id, sourceId }), undefined, member)
+  const adjustment = { items: [target(excluded)], localGuard: {
+    expectedConfigRevision: options.configRevision, expectedFormId: options.formId, expectedAnchorRevision: options.anchorRevision,
+  } }
+  const source = adjustRecord + '/related-views/' + views[0].id + '/sources/' + sourceId
+  const preview = await api('POST', source + ':preview-attach', adjustment, member)
+  assert.ok(preview.previewHash)
+  assert.equal(preview.items[0].title, excluded.title)
+  assert.deepEqual(preview.items[0].changes.map(({ fieldId, before, after }) => [fieldId, before, after]), [['bucket', '排除', '纳入']])
   assert.equal((await api('GET', records + '/' + excluded.id, undefined, { role: 'memberA' })).values.bucket, '排除')
   assert.deepEqual((await api('GET', adjustRecord + '/links', undefined, { role: 'memberA' })).items, [])
-  await editor.click(modal + ' button', '确认变更并关联')
-  await waitForRow(views[0].name, excluded.title)
-  assert.equal((await api('GET', records + '/' + excluded.id, undefined, { role: 'memberA' })).values.bucket, '纳入')
-  await editor.assertHealthy()
-  await viewer.assertHealthy()
+  await api('POST', source + ':attach', { ...adjustment, previewHash: preview.previewHash }, member)
+  assert.deepEqual((await api('GET', adjustRecord + '/links', undefined, member)).items.map(item => item.record.id), [excluded.id])
+  assert.equal((await api('GET', records + '/' + excluded.id, undefined, member)).values.bucket, '纳入')
   console.log('detail-relation-actions: guarded creation, atomic batch attach, and explicit field adjustment preview/confirmation')
 }

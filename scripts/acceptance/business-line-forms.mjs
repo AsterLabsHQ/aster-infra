@@ -1,15 +1,10 @@
 import assert from 'node:assert/strict'
-import { startPilot } from './harness.mjs'
+import { publishTemplate, startPilot } from './harness.mjs'
+import { createFromTemplate } from './business-helpers.mjs'
 
-const dialog = '[role="dialog"]'
-const pilot = await startPilot('business-line-forms')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('business-line-forms'))
 
-async function run({ suffix, api, actors, page }) {
+async function run({ suffix, api, actors }) {
   const space = await api('POST', '/spaces', { name: '表单业务线空间 ' + suffix })
   const directoryPath = '/spaces/' + space.id + '/business-lines'
   const lines = [
@@ -48,64 +43,54 @@ async function run({ suffix, api, actors, page }) {
       ],
     },
   })
-  const release = await api('POST', draftPath + ':publish', { draftRevision: draft.draftRevision })
+  const release = await publishTemplate(api, draftPath, draft.draftRevision)
   const projectConfig = {
     name: '业务线表单项目 ' + suffix, spaceId: space.id, templateId: template.id, templateRevision: release.revision,
   }
-  const preview = await api('POST', '/projects:preview', projectConfig)
-  const project = await api('POST', '/projects', { ...projectConfig, previewHash: preview.previewHash })
+  const project = await createFromTemplate(api, projectConfig)
   const projectPath = '/projects/' + project.id
   await api('PUT', projectPath + '/members/' + actors.memberA, { role: 'editor' })
-  const editor = await page('memberA')
-  await editor.navigate()
-  await editor.pick('当前项目', project.name)
-
-  async function begin(typeName, title) {
-    await editor.click('button', '新建工作项')
-    await editor.pick('工作项类型', typeName, false, dialog)
-    await editor.field('名称', title, dialog)
-  }
-  async function create(title, lineId, workflowId) {
-    await editor.click(`${dialog} button`, '创建')
-    await editor.buttonByName('关闭工作项详情')
-    const item = (await api('GET', projectPath + '/records')).items.find((record) => record.title === title)
-    assert.ok(item, title)
-    const detail = await api('GET', projectPath + '/records/' + item.id)
+  const editor = { role: 'memberA' }
+  const form = async type => (await api('GET', projectPath + '/record-types/' + type + '/create-form', undefined, editor)).businessLine
+  const records = projectPath + '/records'
+  async function create(typeId, title, options, lineId, workflowId) {
+    const record = await api('POST', records, { typeId, title, ...options }, editor)
+    const detail = await api('GET', records + '/' + record.id, undefined, editor)
     assert.equal(detail.businessLineId, lineId)
     assert.equal(detail.workflowId, workflowId)
   }
 
-  await begin('可选业务线', '跳过业务线默认值')
-  await editor.hasText('将使用工作流：专项评审')
-  await editor.pick('业务线', '无业务线', false, dialog)
-  await editor.hasText('将使用工作流：常规受理')
-  await create('跳过业务线默认值', undefined, 'normal')
+  const optional = await form('optional')
+  assert.equal(optional.defaultBusinessLineId, 'research')
+  await create('optional', '保留业务线默认值', {}, 'research', 'review')
+  await create('optional', '跳过业务线默认值', { skipBusinessLineDefault: true }, undefined, 'normal')
+  const hidden = await form('hidden')
+  assert.equal(hidden.createMode, 'hidden')
+  assert.deepEqual(hidden.options, [])
+  assert.equal(hidden.defaultBusinessLineId, undefined)
+  assert.equal(hidden.effectiveDefaultRoutingKey, 'review')
+  const forbidden = await api('POST', records, {
+    typeId: 'hidden', title: '禁止修改隐藏业务线', businessLineId: 'internal',
+  }, { ...editor, status: 403 })
+  assert.equal(forbidden.code, 'business_line_create_field_hidden')
+  await create('hidden', '应用隐藏的默认业务线', {}, 'research', 'review')
 
-  await begin('隐藏业务线', '应用隐藏的默认业务线')
-  await editor.hasText('将使用工作流：专项评审')
-  await editor.waitFor((scope) => ![...document.querySelectorAll(scope + ' input')].some((input) =>
-    [...(input.labels ?? [])].some((label) => label.innerText.trim() === '业务线')), dialog)
-  await create('应用隐藏的默认业务线', 'research', 'review')
+  const values = { urgent: true }
+  const missing = await api('POST', records, { typeId: 'conditional', title: '未填必填业务线', values }, { ...editor, status: 400 })
+  assert.equal(missing.code, 'business_line_required')
+  await create('conditional', '按条件填写业务线', { values, businessLineId: 'research' }, 'research', 'review')
 
-  await begin('条件业务线', '按条件填写业务线')
-  await editor.pick('需要评审', '是', false, dialog)
-  await editor.waitFor((scope) => [...document.querySelectorAll(scope + ' button')].some((button) =>
-    button.textContent.trim() === '创建' && button.disabled), dialog)
-  await editor.pick('业务线', '交付 / 需求调研', false, dialog)
-  await editor.hasText('将使用工作流：专项评审')
-  await create('按条件填写业务线', 'research', 'review')
-
-  await begin('可选业务线', '刷新后采用新默认值')
-  await editor.hasText('将使用工作流：专项评审')
   await api('PUT', directoryPath, {
     revision: directory.revision,
     items: lines.map((line) => line.id === 'research' ? { ...line, routingKey: undefined } :
       line.id === 'internal' ? { ...line, routingKey: 'review' } : line),
   })
-  await editor.click(`${dialog} button`, '创建')
-  await editor.hasText('业务线目录已更新')
-  await editor.click(`${dialog} button`, '重新读取创建配置')
-  await editor.hasText('将使用工作流：专项评审')
-  await create('刷新后采用新默认值', 'internal', 'review')
-  console.log('business line forms: verified visible defaults, opt-out, hidden assignment, conditional requirement and stale directory recovery')
+  const stale = await api('POST', records, {
+    typeId: 'optional', title: '过期业务线默认值', expectedBusinessLineDirectoryRevision: optional.directoryRevision,
+  }, { ...editor, status: 409 })
+  assert.equal(stale.code, 'stale_business_line_directory_revision')
+  const refreshed = await form('optional')
+  assert.equal(refreshed.defaultBusinessLineId, 'internal')
+  await create('optional', '刷新后采用新默认值', { expectedBusinessLineDirectoryRevision: refreshed.directoryRevision }, 'internal', 'review')
+  console.log('business line forms: defaults, opt-out, hidden assignment, conditional requirement and stale directory recovery verified')
 }

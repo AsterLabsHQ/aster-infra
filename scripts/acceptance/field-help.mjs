@@ -1,20 +1,14 @@
 import assert from 'node:assert/strict'
-import { createProjectWithDefinition, publishProjectDefinition, startPilot } from './harness.mjs'
+import { createProject as instantiateProject, createProjectWithDefinition, publishProjectDefinition, startPilot } from './harness.mjs'
 
-const pilot = await startPilot('field-help')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('field-help'))
 
-async function run({ api, actors, page, suffix }) {
+async function run({ api, actors, suffix }) {
   const v1 = '第一版说明：填写来源编号'
   const v2 = '第二版说明：填写验收编号'
   const templateHelp = '模板说明：填写外部追踪编号'
   const secret = '仅复核角色可见的填写说明'
   const detailTitle = '字段填写说明验收工作项'
-  const dialog = '[role="dialog"]'
   const space = await api('POST', '/spaces', { name: '字段说明空间 ' + suffix })
   const sharedDefinition = {
     types: [{
@@ -27,14 +21,6 @@ async function run({ api, actors, page, suffix }) {
     ],
     roles: [{ id: 'reviewer', key: 'reviewer', name: '复核人' }],
   }
-  const admin = await page()
-  const editHelp = async (tabs, text) => {
-    await admin.click(tabs, '字段管理')
-    await admin.click('button.config-type', '追踪编号')
-    await admin.field('填写说明', text)
-    await admin.click('button', '保存草稿')
-    await admin.hasText('已保存草稿修订')
-  }
   const definitionWithHelp = helpText => ({
     ...sharedDefinition,
     fields: [{ ...sharedDefinition.fields[0], helpText }, sharedDefinition.fields[1]],
@@ -43,7 +29,7 @@ async function run({ api, actors, page, suffix }) {
     const request = { name: name + ' ' + suffix, spaceId: space.id, ...template }
     const project = definition
       ? await createProjectWithDefinition(api, request, definition)
-      : await api('POST', '/projects', request)
+      : await instantiateProject(api, request)
     const path = '/projects/' + project.id
     await api('PUT', path + '/members/' + actors.memberA, { role: 'editor' })
     await api('PUT', path + '/members/' + actors.viewer, { role: 'viewer' })
@@ -64,20 +50,6 @@ async function run({ api, actors, page, suffix }) {
   assert.equal(viewerForm.fields.some(field => field.id === 'restricted'), false)
   assert.equal(JSON.stringify(viewerForm).includes(secret), false)
 
-  const editor = await page('memberA')
-  await editor.navigate()
-  await editor.pick('当前项目', first.name)
-  await editor.click('button', '新建工作项')
-  await editor.waitFor((selector, text) => Boolean(document.querySelector(selector)?.innerText.includes(text)), dialog, v1)
-  await editor.close()
-  const viewer = await page('viewer')
-  await viewer.navigate()
-  await viewer.pick('当前项目', first.name)
-  await viewer.buttonByName('打开 ' + record.title)
-  await viewer.waitFor((selector, text) => Boolean(document.querySelector(selector)?.innerText.includes(text)), dialog, v1)
-  assert.equal(await viewer.evaluate((selector, text) => document.querySelector(selector).innerText.includes(text), dialog, secret), false)
-  await viewer.close()
-
   const second = await createProject('第二版字段说明项目', {}, definitionWithHelp(v2))
   assert.equal(formHelp(await createForm(first, 'memberA'), 'reference'), v1)
   assert.equal(formHelp(await createForm(second, 'memberA'), 'reference'), v2)
@@ -91,16 +63,11 @@ async function run({ api, actors, page, suffix }) {
   const templateDraft = await api('GET', templateDraftPath)
   await api('PUT', templateDraftPath, {
     name: template.name, draftRevision: templateDraft.draftRevision,
-    definition: { ...templateDraft.definition, ...sharedDefinition },
+    definition: { ...templateDraft.definition, ...definitionWithHelp(templateHelp) },
   })
-  await admin.navigate()
-  await admin.click('aside button', '项目模板')
-  await admin.pick('当前空间', space.name)
-  await admin.buttonByName('编辑草稿 ' + template.name)
-  await editHelp('[aria-label="模板业务定义"] [role="tab"]', templateHelp)
   const saved = await api('GET', templateDraftPath)
   await api('POST', templateDraftPath + ':publish', { draftRevision: saved.draftRevision })
   const fromTemplate = await createProject('模板字段说明项目', { templateId: template.id, templateRevision: 1 })
   assert.equal(formHelp(await createForm(fromTemplate, 'memberA'), 'reference'), templateHelp)
-  console.log('field-help: project definition publication, template authoring, create and detail UI, and field authorization')
+  console.log('field-help: project definition publication, template authoring, create and detail forms, and field authorization')
 }

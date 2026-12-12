@@ -21,7 +21,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js for acceptance script syntax checks
+      - name: Setup Node.js for API acceptance
         uses: actions/setup-node@v4
         with:
           node-version: '22.12'
@@ -54,19 +54,54 @@ jobs:
           }
           Write-Output "Docs hygiene passed ($($files.Count) files)."
 
+  api-acceptance:
+    name: Run API scenarios on PostgreSQL 17
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check out the server contract and implementation together
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: AsterLabsHQ/aster-server
+          ref: a5c1ed5ab554bb63845a122bb0108a4ce123f2f2
+          path: .ones-server
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: .ones-server/go.mod
+          cache-dependency-path: .ones-server/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12'
+      - name: Start PostgreSQL
+        run: docker compose up -d --wait postgres
+      - name: Run the default suite
+        run: pwsh -NoProfile -File scripts/acceptance/run.ps1 -ServerRoot .ones-server
+      - name: Stop disposable database
+        if: always()
+        run: docker compose down -v
+
   ci-gate:
     name: CI Gate (Required Status Check)
-    needs: [infra-check]
+    needs: [infra-check, api-acceptance]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Evaluate aggregate CI gate
         env:
           INFRA_RESULT: ${{ needs.infra-check.result }}
+          API_RESULT: ${{ needs.api-acceptance.result }}
         run: |
           set -euo pipefail
           if [ "$INFRA_RESULT" != "success" ]; then
             echo "::error::infra-check failed (result='$INFRA_RESULT')"
+            exit 1
+          fi
+          if [ "$API_RESULT" != "success" ]; then
+            echo "::error::API acceptance failed (result='$API_RESULT')"
             exit 1
           fi
           echo "CI Gate passed."

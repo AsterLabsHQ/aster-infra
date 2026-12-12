@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict'
-import { startPilot } from './harness.mjs'
+import { createProject, startPilot } from './harness.mjs'
+import { planVersion, startSchedule } from './planning-helpers.mjs'
 
-const pilot = await startPilot('milestone-joint-schedule')
-try {
-  await run(pilot)
-} finally {
-  await pilot.close()
-}
+await run(await startPilot('milestone-joint-schedule'))
 
-async function run({ api, page, actors, suffix }) {
+async function run({ api, actors, suffix }) {
   const calendarPath = '/tenant/work-calendar'
   const calendar = await api('GET', calendarPath)
   const rules = calendar.rules ?? []
@@ -50,8 +46,7 @@ async function run({ api, page, actors, suffix }) {
     } })
     const release = await api('POST', draftPath + ':publish', { draftRevision: draft.draftRevision })
     const input = { name: '发布联合排期 ' + suffix, spaceId: space.id, templateId: template.id, templateRevision: release.revision }
-    const projectPreview = await api('POST', '/projects:preview', input)
-    const project = await api('POST', '/projects', { ...input, previewHash: projectPreview.previewHash })
+    const project = await createProject(api, input)
     const projectPath = `/projects/${project.id}`
     await api('PUT', `${projectPath}/members/${actors.memberA}`, { role: 'editor' })
     const root = await api('POST', `${projectPath}/records`, { typeId: 'delivery', title: '版本联合排期',
@@ -67,28 +62,19 @@ async function run({ api, page, actors, suffix }) {
     const plan = () => api('GET', planPath)
     const savedNodes = [{ nodeId: 'review', schedule: { dueDate: anchorDate } }]
     const markers = [{ id: 'notice', title: '团队同步日', date: '2027-01-26' }]
-    await api('PUT', planPath, { recordRevision: root.revision, revision: 0, milestones: markers, nodeSchedules: savedNodes })
+    await api('PUT', planPath, { ...await planVersion(api, planPath), milestones: markers, nodeSchedules: savedNodes })
     const before = await plan()
 
-    const editor = await page('memberA')
-    await editor.navigate()
-    await editor.pick('当前项目', project.name)
-    await editor.click('button.record-name', root.title)
-    await editor.click('label', '计划表')
-    await editor.buttonByName('按里程碑排期 发布评审')
-    const form = 'form[aria-label="按里程碑排期"]'
-    await editor.hasText('固定截止日期 ' + anchorDate)
-    await editor.click(`${form} button`, '预览排期')
-    await expectProposal(nodeRow('prepare'), '前序 · 倒排', '2027-01-12 至 2027-01-13')
-    await expectProposal(taskRow(bound.id), '前序 · 倒排', '2027-01-13 至 2027-01-15')
-    await expectProposal(nodeRow('review'), '里程碑 · 固定', anchorDate + ' 截止')
-    await expectProposal(nodeRow('announce'), '后序 · 正排', '2027-01-19')
-    assert.equal(await editor.evaluate((id) => !!document.querySelector(
-      `[aria-label="里程碑排期预览"] [data-plan-schedule-row="${CSS.escape(id)}"]`), taskRow(independent.id)), false)
+    const preview = await startSchedule(api, planPath, { milestoneNodeId: 'review' })
+    assert.equal(preview.item(nodeRow('prepare')).milestonePhase, 'before')
+    assert.equal(preview.item(taskRow(bound.id)).milestonePhase, 'before')
+    assert.equal(preview.item(nodeRow('review')).milestonePhase, 'anchor')
+    assert.equal(preview.item(nodeRow('review')).fixed, true)
+    assert.equal(preview.item(nodeRow('announce')).milestonePhase, 'after')
+    assert.ok(!preview.items.some(item => item.rowId === taskRow(independent.id)))
     assert.deepEqual(await plan(), before)
 
-    await editor.click(`${form} button`, '应用排期')
-    await editor.hasText('已应用排期。')
+    const undo = await preview.apply()
     const after = await plan()
     const rowOf = (snapshot, id) => snapshot.rows.find((row) => row.id === id)
     assert.deepEqual(rowOf(after, nodeRow('review')).schedule, savedNodes[0].schedule)
@@ -98,21 +84,12 @@ async function run({ api, page, actors, suffix }) {
     assert.deepEqual(rowOf(after, taskRow(independent.id)), rowOf(before, taskRow(independent.id)))
     assert.deepEqual(after.settings.milestones, markers)
 
-    await editor.click('button', '撤回排期')
-    await editor.hasText('已撤回排期。')
+    await undo()
     const restored = await plan()
     assert.deepEqual(restored.settings.nodeSchedules, before.settings.nodeSchedules)
     assert.deepEqual(restored.settings.milestones, before.settings.milestones)
     assert.deepEqual(rowOf(restored, taskRow(bound.id)).schedule, rowOf(before, taskRow(bound.id)).schedule)
     assert.deepEqual(rowOf(restored, taskRow(independent.id)), rowOf(before, taskRow(independent.id)))
-    editor.assertHealthy()
     console.log('milestone joint schedule: workday exceptions, owned task, both segments, isolated activity, apply and undo')
-
-    async function expectProposal(id, label, date) {
-      await editor.waitFor((id, label, date) => {
-        const row = document.querySelector(`[aria-label="里程碑排期预览"] [data-plan-schedule-row="${CSS.escape(id)}"]`)
-        return row?.innerText.includes(label) && row.lastElementChild?.textContent.trim() === date
-      }, id, label, date)
-    }
   }
 }
