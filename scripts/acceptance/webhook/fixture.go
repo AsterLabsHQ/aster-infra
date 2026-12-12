@@ -128,9 +128,9 @@ type event struct {
 	ProjectID     string                     `json:"project_id"`
 	Actor         map[string]json.RawMessage `json:"actor"`
 	Resource      struct {
-		ID       string `json:"id"`
-		Type     string `json:"type"`
-		Revision int    `json:"revision"`
+		ID       string          `json:"id"`
+		Type     string          `json:"type"`
+		Revision json.RawMessage `json:"revision"`
 	} `json:"resource"`
 	Data map[string]json.RawMessage `json:"data"`
 }
@@ -305,7 +305,7 @@ func signedRequest(header http.Header, key, raw []byte) bool {
 
 func publicCreatedEvent(msg event, raw []byte) bool {
 	if msg.Type != "work_item.created" || msg.SchemaVersion != 1 || msg.ID == "" || msg.ProjectID == "" ||
-		msg.Resource.Type != "work_item" || msg.Resource.ID == "" || msg.Resource.Revision < 1 ||
+		msg.Resource.Type != "work_item" || msg.Resource.ID == "" || len(msg.Resource.Revision) != 0 ||
 		len(msg.Actor) != 1 || string(msg.Actor["kind"]) != `"member"` || string(msg.Data["typeId"]) != `"bug"` {
 		return false
 	}
@@ -379,9 +379,23 @@ type fixtureApplication struct {
 
 func installFixtureApplication(ctx context.Context, client fixtureClient, admin string) (fixtureApplication, error) {
 	var out fixtureApplication
+	var space identifier
+	if err := client.json(ctx, http.MethodPost, apiURL+"/open/v1/spaces", admin, "create space", http.StatusCreated,
+		map[string]string{"name": "Webhook acceptance space"}, &space); err != nil {
+		return out, err
+	}
+	projectInput := map[string]string{"name": "Webhook acceptance project", "templateId": "software", "spaceId": space.ID}
+	var preview struct {
+		Hash string `json:"previewHash"`
+	}
+	if err := client.json(ctx, http.MethodPost, apiURL+"/open/v1/projects:preview", admin, "preview project", http.StatusOK,
+		projectInput, &preview); err != nil {
+		return out, err
+	}
+	projectInput["previewHash"] = preview.Hash
 	var project identifier
 	if err := client.json(ctx, http.MethodPost, apiURL+"/open/v1/projects", admin, "create project", http.StatusCreated,
-		map[string]string{"name": "Webhook acceptance project", "templateId": "software"}, &project); err != nil {
+		projectInput, &project); err != nil {
 		return out, err
 	}
 	var application identifier

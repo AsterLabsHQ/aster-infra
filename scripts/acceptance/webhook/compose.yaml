@@ -10,6 +10,10 @@ x-ones: &ones
   security_opt: [no-new-privileges:true]
   networks: [fixture]
 
+x-identity: &identity
+  ONES_TENANT_ADDRESS_MODE: single
+  ONES_PRIMARY_DOMAIN: api:8080
+
 x-ones-binary: &ones-binary
   type: bind
   source: ${ONES_WEBHOOK_FIXTURE_DIR:?}/ones
@@ -53,6 +57,7 @@ services:
   migration:
     <<: *ones
     environment:
+      <<: *identity
       ONES_DATABASE_URL: ${ONES_WEBHOOK_FIXTURE_OWNER_DSN:?}
       ONES_MIGRATION_TIMEOUT: 90s
     volumes: [*ones-binary]
@@ -80,6 +85,7 @@ services:
     <<: *ones
     command: [serve]
     environment:
+      <<: *identity
       ONES_DATABASE_URL: ${ONES_WEBHOOK_FIXTURE_RUNTIME_DSN:?}
       ONES_HTTP_ADDR: 0.0.0.0:8080
       ONES_WEBHOOK_SIGNING_KEY: ${ONES_WEBHOOK_FIXTURE_SIGNING_KEY:?}
@@ -89,6 +95,7 @@ services:
     <<: *ones
     command: [deliver-events]
     environment:
+      <<: *identity
       ONES_DATABASE_URL: ${ONES_WEBHOOK_FIXTURE_RUNTIME_DSN:?}
       ONES_WEBHOOK_SIGNING_KEY: ${ONES_WEBHOOK_FIXTURE_SIGNING_KEY:?}
       SSL_CERT_FILE: /fixture/ca.pem

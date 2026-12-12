@@ -1,11 +1,20 @@
 #Requires -Version 7.2
-param([switch]$SeparateInstance, [switch]$Webhook)
+param(
+    [string]$ServerRoot = (Join-Path $PSScriptRoot '../../../aster-server'),
+    [switch]$SeparateInstance,
+    [switch]$Webhook
+)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+$server = (Resolve-Path -LiteralPath $ServerRoot).Path
 $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 12)
+$primaryDomain = 'recovery.test'
+$primarySlug = "recovery-$suffix"
+$primaryHost = "$primarySlug.$primaryDomain"
+$foreignHost = "demo.$primaryDomain"
 $source = "ones_recovery_src_$suffix"
 $target = "ones_recovery_dst_$suffix"
 $role = "ones_recovery_role_$suffix"
@@ -111,10 +120,10 @@ function Start-RecoveryApi($database, $label) {
     $process
 }
 
-function Invoke-RecoveryApi($method, $path, $bearer, $body = $null, [int]$status = 200) {
+function Invoke-RecoveryApi($method, $path, $bearer, $body = $null, [int]$status = 200, [string]$organizationHost = $primaryHost) {
     $options = @{
         Method = $method; Uri = "$baseUrl/open/v1$path"; TimeoutSec = 5; SkipHttpErrorCheck = $true
-        Headers = @{ Authorization = "Bearer $bearer" }
+        Headers = @{ Authorization = "Bearer $bearer"; Host = $organizationHost }
     }
     if ($null -ne $body) {
         $options.ContentType = 'application/json'
@@ -128,11 +137,11 @@ function Invoke-RecoveryApi($method, $path, $bearer, $body = $null, [int]$status
     $data
 }
 
-function Get-RecoveryAppToken($credentials) {
+function Get-RecoveryAppToken($credentials, $organizationHost) {
     $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(('{0}:{1}' -f $credentials.clientId, $credentials.clientSecret)))
     $options = @{
         Method = 'Post'; Uri = "$baseUrl/oauth/token"; TimeoutSec = 5; SkipHttpErrorCheck = $true
-        Headers = @{ Authorization = "Basic $basic" }
+        Headers = @{ Authorization = "Basic $basic"; Host = $organizationHost }
         ContentType = 'application/x-www-form-urlencoded'; Body = 'grant_type=client_credentials'
     }
     $response = Invoke-WebRequest @options
@@ -140,22 +149,22 @@ function Get-RecoveryAppToken($credentials) {
     ($response.Content | ConvertFrom-Json).access_token
 }
 
-function New-RecoveryCustomer($memberToken, $projectId) {
+function New-RecoveryCustomer($memberToken, $projectId, $organizationHost) {
     $scopes = @('events:read', 'events:manage', 'work_items:read', 'work_items:write')
-    $app = Invoke-RecoveryApi 'POST' '/applications' $memberToken @{ name = 'Recovery app'; visibility = 'private'; scopes = $scopes } 201
-    $credentials = Invoke-RecoveryApi 'POST' '/application-installations' $memberToken @{ applicationId = $app.id; scopes = $scopes } 201
+    $app = Invoke-RecoveryApi 'POST' '/applications' $memberToken @{ name = 'Recovery app'; visibility = 'private'; scopes = $scopes } 201 $organizationHost
+    $credentials = Invoke-RecoveryApi 'POST' '/application-installations' $memberToken @{ applicationId = $app.id; scopes = $scopes } 201 $organizationHost
     $installationId = $credentials.installation.id
-    Invoke-RecoveryApi 'PUT' "/application-installations/$installationId/projects/$projectId" $memberToken @{ role = 'editor' } | Out-Null
-    $access = Get-RecoveryAppToken $credentials
+    Invoke-RecoveryApi 'PUT' "/application-installations/$installationId/projects/$projectId" $memberToken @{ role = 'editor' } -organizationHost $organizationHost | Out-Null
+    $access = Get-RecoveryAppToken $credentials $organizationHost
     $feed = Invoke-RecoveryApi 'POST' '/subscriptions' $access @{
         installationId = $installationId; projectId = $projectId; eventTypes = @('work_item.created')
-    } 201
-    @{ Credentials = $credentials; Subscription = $feed.subscription; Access = $access }
+    } 201 $organizationHost
+    @{ Credentials = $credentials; Subscription = $feed.subscription; Access = $access; Host = $organizationHost }
 }
 
 function Get-RecoveryPage($customer, $cursor, [int]$limit = 20, [int]$status = 200) {
     $escaped = [Uri]::EscapeDataString($cursor)
-    Invoke-RecoveryApi 'GET' "/subscriptions/$($customer.Subscription.id)/events?limit=$limit&cursor=$escaped" $customer.Access $null $status
+    Invoke-RecoveryApi 'GET' "/subscriptions/$($customer.Subscription.id)/events?limit=$limit&cursor=$escaped" $customer.Access $null $status $customer.Host
 }
 
 function Get-RecoveryPageEntries($page) {
@@ -168,8 +177,8 @@ function Get-RecoveryPageEntries($page) {
 function Assert-RecoveryScope($primary, $foreign, $cursor) {
     $escaped = [Uri]::EscapeDataString($cursor)
     $foreignFeed = "/subscriptions/$($foreign.Subscription.id)/events?cursor=$escaped"
-    $invisible = Invoke-RecoveryApi 'GET' $foreignFeed $primary.Access $null 404
-    $wrongCursor = Invoke-RecoveryApi 'GET' $foreignFeed $foreign.Access $null 400
+    $invisible = Invoke-RecoveryApi 'GET' $foreignFeed $primary.Access $null 404 $primary.Host
+    $wrongCursor = Invoke-RecoveryApi 'GET' $foreignFeed $foreign.Access $null 400 $foreign.Host
     if ($invisible.code -ne 'event_subscription_not_found' -or $wrongCursor.code -ne 'invalid_cursor') {
         throw 'Tenant or subscription cursor scope did not survive the feed request'
     }
@@ -271,7 +280,7 @@ function Invoke-RecoveryWebhookFixture($database, [ValidateSet('seed', 'source',
     Use-RecoveryDatabase $database
     Set-RecoveryEnvironment 'ONES_WEBHOOK_RECOVERY_MODE' $mode
     Set-RecoveryEnvironment 'ONES_WEBHOOK_RECOVERY_FIXTURE' $webhookFixture
-    Push-Location (Join-Path $repo 'backend')
+    Push-Location $server
     try {
         $output = @(& go test -mod=readonly ./cmd/ones -run '^TestWebhookArchiveRecoveryFixture$' -count=1 -timeout 90s -v 2>&1)
         $status = $LASTEXITCODE
@@ -309,7 +318,7 @@ Push-Location $repo
 try {
     New-Item -ItemType Directory -Path $runtime | Out-Null
     $createdDirectory = $true
-    Push-Location backend
+    Push-Location $server
     try {
         go build -mod=readonly -o $binary ./cmd/ones
         if ($LASTEXITCODE) { throw 'Backend build failed' }
@@ -358,9 +367,10 @@ try {
         # pg_dump includes database-object grants, but does not export cluster roles.
         Invoke-RecoveryPg $target "CREATE ROLE $role LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '$password';" | Out-Null
     }
-    foreach ($name in @('ONES_OIDC_ISSUER','ONES_OIDC_CLIENT_ID','ONES_OIDC_CLIENT_SECRET','ONES_OIDC_REDIRECT_URL','ONES_OIDC_CA_FILE')) {
-        Set-RecoveryEnvironment $name $null
-    }
+    Set-RecoveryEnvironment 'ONES_TENANT_ADDRESS_MODE' 'subdomain'
+    Set-RecoveryEnvironment 'ONES_PRIMARY_DOMAIN' $primaryDomain
+    Set-RecoveryEnvironment 'ONES_PLAIN_HTTP' $null
+    Set-RecoveryEnvironment 'ONES_AUTH_TRUSTED_PROXY_CIDRS' $null
     $webhookSigningKey = if ($Webhook) { [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) }
     Set-RecoveryEnvironment 'ONES_WEBHOOK_SIGNING_KEY' $webhookSigningKey
     Set-RecoveryEnvironment 'ONES_WORKFLOW_JOBS' 'external'
@@ -369,9 +379,7 @@ try {
         & $binary $command
         if ($LASTEXITCODE) { throw "Preparing source failed at $command" }
     }
-    & $binary grant-tenant-admin demo producer
-    if ($LASTEXITCODE) { throw 'Could not provision fixture tenant admin' }
-    $created = @(& $binary create-tenant "recovery-$suffix" 'Recovery source tenant' "recovery-$suffix" 'Recovery admin')
+    $created = @(& $binary create-tenant $primarySlug 'Recovery source tenant' --owner-login $primarySlug --owner-name 'Recovery admin')
     if ($LASTEXITCODE) { throw 'Could not provision the recovery source tenant' }
     $uuidV7 = '[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
     $identity = @{}
@@ -395,8 +403,8 @@ try {
 
     $foreignProject = Invoke-RecoveryPg $source "SELECT id FROM projects WHERE tenant_id = 'demo'"
     $api = Start-RecoveryApi $source 'foreign-api'
-    $foreign = New-RecoveryCustomer $foreignToken $foreignProject
-    $foreignRecord = Invoke-RecoveryApi 'POST' "/projects/$foreignProject/records" $foreignToken @{ typeId = 'shot'; title = 'Other tenant event' } 201
+    $foreign = New-RecoveryCustomer $foreignToken $foreignProject $foreignHost
+    $foreignRecord = Invoke-RecoveryApi 'POST' "/projects/$foreignProject/records" $foreignToken @{ typeId = 'shot'; title = 'Other tenant event' } 201 $foreignHost
     $foreignPage = Get-RecoveryPage $foreign $foreign.Subscription.startCursor
     if ($foreignPage.items.Count -ne 1 -or $foreignPage.items[0].resource.id -ne $foreignRecord.id) {
         throw 'Second tenant did not have its own customer event'
@@ -405,7 +413,7 @@ try {
 
     $api = Start-RecoveryApi $source 'source-api'
     $project = New-RecoveryProject
-    $primary = New-RecoveryCustomer $token $project.id
+    $primary = New-RecoveryCustomer $token $project.id $primaryHost
     $recordsPath = "/projects/$($project.id)/records"
     $rulePath = "/projects/$($project.id)/automation-rules/recovery-rule"
     $runsPath = "$rulePath/runs"
@@ -454,7 +462,7 @@ try {
     # Advance the old source once after the snapshot. The restored worker will use
     # the same next outbox position for a different, recovered automation result.
     $api = Start-RecoveryApi $source 'source-fork-api'
-    $primary.Access = Get-RecoveryAppToken $primary.Credentials
+    $primary.Access = Get-RecoveryAppToken $primary.Credentials $primary.Host
     $sourceOnlyItem = Invoke-RecoveryApi 'POST' $recordsPath $token @{ typeId = 'follow_up'; title = 'Acknowledged on source after backup' } 201
     $sourceOnlyPage = Get-RecoveryPage $primary $suffixPage.nextCursor
     $sourceFork = Get-RecoveryPositions $source $project.id $pending.id
@@ -499,8 +507,8 @@ try {
     Write-Output "Database restored. migrations=$migrations tables=$tableCount sequences=$($sourceDigest.Count - $tableCount) archive_bytes=$archiveBytes dump_ms=$([int]$dumpTime.TotalMilliseconds) restore_ms=$([int]$restoreTime.TotalMilliseconds)"
 
     $api = Start-RecoveryApi $target 'restored-api'
-    $primary.Access = Get-RecoveryAppToken $primary.Credentials
-    $foreign.Access = Get-RecoveryAppToken $foreign.Credentials
+    $primary.Access = Get-RecoveryAppToken $primary.Credentials $primary.Host
+    $foreign.Access = Get-RecoveryAppToken $foreign.Credentials $foreign.Host
     $restoredPage = Get-RecoveryPage $primary $checkpoint.nextCursor
     if ((Get-RecoveryPageEntries $restoredPage) -cne (Get-RecoveryPageEntries $suffixPage) -or $restoredPage.hasMore) {
         throw 'The pre-backup customer cursor did not resume the same events'

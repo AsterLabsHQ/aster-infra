@@ -1,4 +1,5 @@
 #Requires -Version 7.4
+param([string]$ServerRoot = (Join-Path $PSScriptRoot '../../../aster-server'))
 
 $ErrorActionPreference = 'Stop'
 $previousEnvironment = @{}
@@ -86,7 +87,7 @@ try {
     New-Item -ItemType Directory -Path $tls | Out-Null
     New-Item -ItemType File -Path $emptyEnv | Out-Null
 
-    Push-Location (Join-Path $repo 'backend')
+    Push-Location (Resolve-Path -LiteralPath $ServerRoot).Path
     try {
         Set-FixtureEnvironment 'GOOS' 'windows'
         Set-FixtureEnvironment 'GOARCH' (& go env GOHOSTARCH)
@@ -146,7 +147,7 @@ try {
     Invoke-FixtureCompose run --rm --no-deps migration migrate
     # The CLI also prints a one-time setup link. Keep the full output off the console.
     $created = (Invoke-FixtureCompose run --rm --no-deps migration create-tenant `
-        'webhook-fixture' 'Webhook fixture tenant' 'webhook-admin' 'Webhook fixture administrator') -join "`n"
+        'webhook-fixture' 'Webhook fixture tenant' --owner-login 'webhook-admin' --owner-name 'Webhook fixture administrator') -join "`n"
     $uuidV7 = '[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
     $ids = [regex]::Match($created, "(?m)^tenant: ($uuidV7)\r?\nmember: ($uuidV7)\r?$")
     if (!$ids.Success) { throw 'Could not read the isolated UUIDv7 tenant and member identifiers' }
