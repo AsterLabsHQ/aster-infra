@@ -61,14 +61,6 @@ On pull requests, the job first measures `cross-space-fields` alone on the
 hosted runner in a separate database. Its logs include each request's
 elapsed time and query parameters without cursor contents.
 
-The default suite has one strict expected failure for
-[infra #22](https://github.com/AsterLabsHQ/aster-infra/issues/22).
-`cross-space-fields` still runs. Only the first memberA `detail:query`
-probe with `{"limit":1}` returning HTTP 504 and code `timeout` counts as
-XFAIL. Any other error fails the suite. A successful scenario is an XPASS
-and fails the gate until the marker is removed. The isolated measurement
-and explicit scenario selections still require success.
-
 [Daily and manual runs](https://github.com/AsterLabsHQ/aster-infra/actions/workflows/api-acceptance.yml)
 use the current `AsterLabsHQ/aster-server` master at checkout. They log the
 resolved SHA and run the same full suite. The daily run is scheduled for

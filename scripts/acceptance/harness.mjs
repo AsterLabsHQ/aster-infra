@@ -37,8 +37,6 @@ export async function createProjectWithDefinition(api, settings, definition) {
   return project
 }
 
-export class CrossSpaceFieldsTimeout extends Error {}
-
 export async function startPilot(name) {
   const { origin, sessions } = JSON.parse(readFileSync(0, 'utf8'))
   assert.match(origin, /^http:\/\/127\.0\.0\.1(?::\d+)?$/)
@@ -71,13 +69,6 @@ export async function startPilot(name) {
     const text = await response.text()
     const message = `${role} ${method} ${path}: HTTP ${response.status}`
     if (status === undefined ? !response.ok : status !== response.status) {
-      // Only the first capability probe in cross-space-fields may report infra #22.
-      if (name === 'cross-space-fields' && role === 'memberA' && method === 'POST' &&
-          /^\/projects\/[^/]+\/records\/[^/]+\/related-views\/detail:query$/.test(path) &&
-          body?.limit === 1 && Object.keys(body).length === 1 && response.status === 504 &&
-          JSON.parse(text)?.code === 'timeout') {
-        throw new CrossSpaceFieldsTimeout(`${message}, code=timeout (infra #22)`)
-      }
       const detail = response.ok ? '' : text.slice(0, 1500)
       assert.fail(`${message}, expected ${status ?? 'success'} ${detail}`)
     }

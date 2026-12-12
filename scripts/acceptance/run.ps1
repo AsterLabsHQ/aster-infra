@@ -181,7 +181,6 @@ try {
     }
 
     $failures = @()
-    $expectedFailures = 0
     $automationWorkerStarted = $false
     foreach ($name in $selected) {
         if (!$automationWorkerStarted -and $name -in @('automation-deadlines', 'automation-collection', 'automation-status-transition')) {
@@ -193,26 +192,13 @@ try {
         }
         Write-Output "Running acceptance scenario: $name"
         $credentials | & $nodePath (Join-Path $PSScriptRoot "$name.mjs")
-        $exitCode = $LASTEXITCODE
-        # infra #22 reproduces only in the default suite. The isolated run must pass.
-        $strict = $Scenario -eq 'all' -and $name -ceq 'cross-space-fields'
-        if ($strict -and $exitCode -eq 22) {
-            Write-Warning "XFAIL $name (infra #22): mixed related-view query returned HTTP 504 timeout"
-            $expectedFailures++
-            continue
+        if ($LASTEXITCODE) {
+            Write-Warning "Acceptance scenario $name exited with code $LASTEXITCODE"
+            $failures += $name
+            $failed = $true
         }
-        if ($strict -and $exitCode -eq 0) {
-            Write-Warning "XPASS $name (infra #22): remove the strict known-failure marker"
-        } elseif ($exitCode -ne 0) {
-            Write-Warning "Acceptance scenario $name exited with code $exitCode"
-        } else {
-            continue
-        }
-        $failures += $name
-        $failed = $true
     }
-    $passed = $selected.Count - $failures.Count - $expectedFailures
-    Write-Output "API acceptance: $passed/$($selected.Count) passed, $expectedFailures XFAIL, $($failures.Count) failed"
+    Write-Output "API acceptance: $($selected.Count - $failures.Count)/$($selected.Count) passed"
     if ($failures.Count) {
         Write-Warning "Failed scenarios: $($failures -join ', ')"
         Write-PilotServiceFailures
