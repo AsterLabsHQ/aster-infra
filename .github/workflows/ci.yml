@@ -57,7 +57,7 @@ jobs:
   api-acceptance:
     uses: ./.github/workflows/api-acceptance.yml
     with:
-      server_ref: a5c1ed5ab554bb63845a122bb0108a4ce123f2f2
+      server_ref: 21d23037aca51dfc1a70898bbf70472adc828cad
 
   ci-gate:
     name: CI Gate (Required Status Check)
