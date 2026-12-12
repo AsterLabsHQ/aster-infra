@@ -1,0 +1,51 @@
+name: API acceptance against server master
+
+on:
+  schedule:
+    - cron: '23 19 * * *'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      server_ref:
+        description: Server commit pinned by the PR and push gate
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  run-suite:
+    name: Run API scenarios on PostgreSQL 17
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check out the server contract and implementation together
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: AsterLabsHQ/aster-server
+          ref: ${{ inputs.server_ref || 'master' }}
+          path: .ones-server
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: .ones-server/go.mod
+          cache-dependency-path: .ones-server/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.12'
+      - name: Report tested server revision
+        run: git -C .ones-server log -1 --format='%H %s'
+      - name: Start PostgreSQL
+        run: docker compose up -d --wait postgres
+      - name: Measure mixed related views in an isolated database
+        if: github.event_name == 'pull_request'
+        run: pwsh -NoProfile -File scripts/acceptance/run.ps1 -ServerRoot .ones-server -Scenario cross-space-fields
+      - name: Run the default suite
+        run: pwsh -NoProfile -File scripts/acceptance/run.ps1 -ServerRoot .ones-server
+      - name: Stop disposable database
+        if: always()
+        run: docker compose down -v

@@ -52,6 +52,30 @@ automation scenarios start a separate worker and wait for real minute boundaries
 Event relay, recovery and Webhook checks have separate entry points and also
 accept `-ServerRoot`.
 
+### Server compatibility checks
+
+[CI](.github/workflows/ci.yml) passes a pinned `server_ref` to the
+[API acceptance workflow](.github/workflows/api-acceptance.yml) on pull
+requests and pushes to `master`. The gate requires the full suite to pass.
+On pull requests, the job first measures `cross-space-fields` alone on the
+hosted runner in a separate database. Its logs include each request's
+elapsed time and query parameters without cursor contents.
+
+[Daily and manual runs](https://github.com/AsterLabsHQ/aster-infra/actions/workflows/api-acceptance.yml)
+use the current `AsterLabsHQ/aster-server` master at checkout. They log the
+resolved SHA and run the same full suite. The daily run is scheduled for
+19:23 UTC (03:23 Singapore time the following day). To check the current
+contract on demand, choose **Run workflow** on the infra default branch.
+Failures appear on the run and in the failing scenario's logs.
+
+When a server change affects the HTTP contract, the author of that change
+owns the companion infra PR. After the server change merges, copy the full
+40-character commit SHA from server master into `jobs.api-acceptance.with.server_ref`
+in `.github/workflows/ci.yml`. Review the OpenAPI diff, update affected
+fixtures and assertions, then run the suite against that exact checkout
+with `-ServerRoot`. Include the server PR and test results in the infra PR.
+The infra reviewer checks the SHA and the green PG17 gate before merging.
+
 ### Optional API container
 
 `docker compose --profile fullstack up --build` starts PostgreSQL and
