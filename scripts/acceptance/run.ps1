@@ -1,9 +1,11 @@
 param(
-    [ValidateSet('all', 'template-import', 'compound-fields', 'formula-fields', 'conditional-task-templates', 'conditional-workflows', 'conditional-role-defaults', 'workflow-resources', 'cross-space-paths', 'cross-space-sync', 'cross-space-flow', 'cross-space-flow-node', 'cross-space-flow-prerequisite', 'cross-space-node-sync', 'node-assignees', 'node-assignee-defaults', 'node-personal-plan', 'node-tasks', 'node-dynamic-plan', 'node-date-coverage', 'node-date-linkage', 'milestone-node', 'panorama-views', 'work-calendar', 'milestone-joint-schedule', 'node-date-change-linkage', 'template-date-rules', 'shared-plan-draft', 'generated-plan-deliverables', 'record-plan', 'business-lines', 'business-line-node-grants', 'business-line-forms', 'business-line-authoring', 'business-line-views', 'business-line-management', 'business-line-detail-forms', 'business-line-role-defaults', 'business-line-role-appearance', 'record-role-appearance', 'automation-deadlines', 'automation-collection', 'automation-status-transition', 'space-settings', 'work-item-type-lifecycle', 'space-user-groups', 'record-links', 'field-help', 'detail-relation-views', 'detail-relation-actions', 'cross-project-query')][string]$Scenario = 'all',
+    [ValidateSet('all', 'auth-bootstrap', 'template-import', 'compound-fields', 'formula-fields', 'conditional-task-templates', 'conditional-workflows', 'conditional-role-defaults', 'workflow-resources', 'cross-space-paths', 'cross-space-sync', 'cross-space-flow', 'cross-space-flow-node', 'cross-space-flow-prerequisite', 'cross-space-node-sync', 'node-assignees', 'node-assignee-defaults', 'node-personal-plan', 'node-tasks', 'node-dynamic-plan', 'node-date-coverage', 'node-date-linkage', 'milestone-node', 'panorama-views', 'work-calendar', 'milestone-joint-schedule', 'node-date-change-linkage', 'template-date-rules', 'shared-plan-draft', 'generated-plan-deliverables', 'record-plan', 'business-lines', 'business-line-node-grants', 'business-line-forms', 'business-line-authoring', 'business-line-views', 'business-line-management', 'business-line-detail-forms', 'business-line-role-defaults', 'business-line-role-appearance', 'record-role-appearance', 'automation-deadlines', 'automation-collection', 'automation-status-transition', 'space-settings', 'work-item-type-lifecycle', 'space-user-groups', 'record-links', 'field-help', 'detail-relation-views', 'detail-relation-actions', 'cross-project-query')][string]$Scenario = 'all',
     [string]$BrowserPath = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
     [int]$WebPort = 5174,
     [int]$ApiPort = 8081,
     [int]$DebugPort = 9237,
+    [string]$ServerRoot = (Join-Path $PSScriptRoot '../../../aster-server'),
+    [string]$WebRoot = (Join-Path $PSScriptRoot '../../../aster-web'),
     [switch]$ExternalWorkflowWorker
 )
 
@@ -19,6 +21,11 @@ $createdDatabase = $false
 $failed = $false
 $previousEnv = @{}
 $nodePath = (Get-Command node).Source
+$server = (Resolve-Path -LiteralPath $ServerRoot).Path
+$frontend = (Resolve-Path -LiteralPath $WebRoot).Path
+$apiListener = "127.0.0.1:$ApiPort"
+$apiOrigin = ([Uri]"http://$apiListener").GetLeftPart([UriPartial]::Authority)
+$apiAuthority = ([Uri]$apiOrigin).Authority
 
 function Set-PilotEnvironment($name, $value) {
     if (!$previousEnv.ContainsKey($name)) {
@@ -73,22 +80,21 @@ try {
     $browserProfile = Join-Path $runtime 'browser'
     $binary = Join-Path $runtime 'ones-acceptance.exe'
     $assets = Join-Path $runtime 'assets'
-    $frontend = Join-Path $repo 'frontend'
     $databasePort = if ($env:ONES_POSTGRES_PORT) { $env:ONES_POSTGRES_PORT } else { '55432' }
     $databasePassword = if ($env:ONES_POSTGRES_PASSWORD) { $env:ONES_POSTGRES_PASSWORD } else { 'ones_local' }
     $encodedPassword = [Uri]::EscapeDataString($databasePassword)
     Set-PilotEnvironment 'ONES_PLAIN_HTTP' '1'
+    Set-PilotEnvironment 'ONES_TENANT_ADDRESS_MODE' 'single'
+    Set-PilotEnvironment 'ONES_PRIMARY_DOMAIN' $apiAuthority
+    Set-PilotEnvironment 'ONES_AUTH_TRUSTED_PROXY_CIDRS' $null
     Set-PilotEnvironment 'ONES_DATABASE_URL' "postgres://ones:${encodedPassword}@127.0.0.1:${databasePort}/${database}?sslmode=disable"
     Set-PilotEnvironment 'ONES_ACCEPTANCE_CDP_URL' "http://127.0.0.1:$DebugPort"
-    Set-PilotEnvironment 'ONES_ACCEPTANCE_OAUTH_URL' "http://127.0.0.1:$ApiPort/oauth/token"
+    Set-PilotEnvironment 'ONES_ACCEPTANCE_OAUTH_URL' "$apiOrigin/oauth/token"
     $workflowWorkerMode = if ($ExternalWorkflowWorker) { 'external' } else { 'inline' }
     Set-PilotEnvironment 'ONES_WORKFLOW_JOBS' $workflowWorkerMode
-    foreach ($name in @('ONES_WEBHOOK_SIGNING_KEY', 'ONES_OIDC_ISSUER',
-            'ONES_OIDC_CLIENT_ID', 'ONES_OIDC_CLIENT_SECRET', 'ONES_OIDC_REDIRECT_URL', 'ONES_OIDC_CA_FILE')) {
-        Set-PilotEnvironment $name $null
-    }
+    Set-PilotEnvironment 'ONES_WEBHOOK_SIGNING_KEY' $null
 
-    Push-Location (Join-Path $repo 'backend')
+    Push-Location $server
     try {
         go build -mod=readonly -o $binary ./cmd/ones
         if ($LASTEXITCODE) { throw 'Backend build failed' }
@@ -106,14 +112,20 @@ try {
     $createdDatabase = $true
     & $binary migrate
     if ($LASTEXITCODE) { throw 'Acceptance database migration failed' }
-    $created = @(& $binary create-tenant "acceptance-$runId" '验收组织' 'acceptance-admin' '验收管理员')
-    if ($LASTEXITCODE -or (($created -join "`n") -notmatch '(?m)^password setup link: /#password-setup=(ones_setup_[A-Za-z0-9_-]{43})$')) {
-        throw 'Could not initialize the acceptance tenant'
+    $created = @(& $binary create-tenant "acceptance-$runId" '验收组织' `
+        --owner-login 'acceptance-admin' --owner-name '验收管理员')
+    if ($LASTEXITCODE) { throw 'Could not initialize the acceptance tenant' }
+    $links = @($created | Where-Object { $_.StartsWith('password setup link: ') })
+    $setup = $null
+    if ($links.Count -ne 1 -or
+        ![Uri]::TryCreate($links[0].Substring('password setup link: '.Length), [UriKind]::Absolute, [ref]$setup) -or
+        $setup.Scheme -cne 'http' -or $setup.Authority -cne $apiAuthority -or $setup.AbsolutePath -cne '/' -or
+        $setup.UserInfo -or $setup.Query -or $setup.Fragment -cnotmatch '^#password-setup=(ones_setup_[A-Za-z0-9_-]{43})$') {
+        throw 'Expected one absolute password setup link on the acceptance API authority'
     }
     $initialSetup = $Matches[1]
 
-    $apiOrigin = "http://127.0.0.1:$ApiPort"
-    Set-PilotEnvironment 'ONES_HTTP_ADDR' "127.0.0.1:$ApiPort"
+    Set-PilotEnvironment 'ONES_HTTP_ADDR' $apiListener
     $apiLog = Join-Path $runtime 'api.stderr.log'
     $serviceLogs += $apiLog
     $processes += Start-Process -FilePath $binary -ArgumentList @('serve') -WindowStyle Hidden -PassThru -RedirectStandardError $apiLog
@@ -171,7 +183,7 @@ try {
             '--remote-debugging-address=127.0.0.1', "--remote-debugging-port=$DebugPort", 'about:blank')
     Wait-PilotHttp "http://127.0.0.1:$DebugPort/json/version" | Out-Null
     $automationWorkerStarted = $false
-    foreach ($name in @('template-import', 'compound-fields', 'formula-fields', 'conditional-task-templates', 'conditional-workflows', 'conditional-role-defaults', 'workflow-resources', 'cross-space-paths', 'cross-space-sync', 'cross-space-flow', 'cross-space-flow-node', 'cross-space-flow-prerequisite', 'cross-space-node-sync', 'node-assignees', 'node-assignee-defaults', 'node-personal-plan', 'node-tasks', 'node-dynamic-plan', 'node-date-coverage', 'node-date-linkage', 'milestone-node', 'panorama-views', 'work-calendar', 'milestone-joint-schedule', 'node-date-change-linkage', 'template-date-rules', 'shared-plan-draft', 'generated-plan-deliverables', 'record-plan', 'business-lines', 'business-line-node-grants', 'business-line-forms', 'business-line-authoring', 'business-line-views', 'business-line-management', 'business-line-detail-forms', 'business-line-role-defaults', 'business-line-role-appearance', 'record-role-appearance', 'automation-deadlines', 'automation-collection', 'automation-status-transition', 'space-settings', 'work-item-type-lifecycle', 'space-user-groups', 'record-links', 'field-help', 'detail-relation-views', 'detail-relation-actions', 'cross-project-query')) {
+    foreach ($name in @('auth-bootstrap', 'template-import', 'compound-fields', 'formula-fields', 'conditional-task-templates', 'conditional-workflows', 'conditional-role-defaults', 'workflow-resources', 'cross-space-paths', 'cross-space-sync', 'cross-space-flow', 'cross-space-flow-node', 'cross-space-flow-prerequisite', 'cross-space-node-sync', 'node-assignees', 'node-assignee-defaults', 'node-personal-plan', 'node-tasks', 'node-dynamic-plan', 'node-date-coverage', 'node-date-linkage', 'milestone-node', 'panorama-views', 'work-calendar', 'milestone-joint-schedule', 'node-date-change-linkage', 'template-date-rules', 'shared-plan-draft', 'generated-plan-deliverables', 'record-plan', 'business-lines', 'business-line-node-grants', 'business-line-forms', 'business-line-authoring', 'business-line-views', 'business-line-management', 'business-line-detail-forms', 'business-line-role-defaults', 'business-line-role-appearance', 'record-role-appearance', 'automation-deadlines', 'automation-collection', 'automation-status-transition', 'space-settings', 'work-item-type-lifecycle', 'space-user-groups', 'record-links', 'field-help', 'detail-relation-views', 'detail-relation-actions', 'cross-project-query')) {
         if ($Scenario -ne 'all' -and $Scenario -ne $name) { continue }
         if (!$automationWorkerStarted -and $name -in @('automation-deadlines', 'automation-collection', 'automation-status-transition')) {
             $automationWorkerStarted = $true

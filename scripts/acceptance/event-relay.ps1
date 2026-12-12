@@ -1,5 +1,6 @@
 param(
     [ValidateRange(1, 65535)][int]$ApiPort = 8475,
+    [string]$ServerRoot = (Join-Path $PSScriptRoot '../../../aster-server'),
     [switch]$BrokerOutage
 )
 
@@ -30,7 +31,7 @@ function Set-RelayEnvironment($name, $value) {
 }
 
 function Invoke-RelayApi($method, $path, $body) {
-    $options = @{ Method = $method; Uri = "http://127.0.0.1:$ApiPort/open/v1$path"; TimeoutSec = 5;
+    $options = @{ Method = $method; Uri = "http://$apiAuthority/open/v1$path"; TimeoutSec = 5;
         Headers = @{ Authorization = "Bearer $relayApiToken" } }
     if ($null -ne $body) {
         $options.ContentType = 'application/json'
@@ -388,7 +389,7 @@ function Assert-RelayProcess($process, $label) {
 Push-Location $repo
 try {
     New-Item -ItemType Directory -Path $runtime | Out-Null
-    Push-Location (Join-Path $repo 'backend')
+    Push-Location (Resolve-Path -LiteralPath $ServerRoot).Path
     try {
         go build -mod=readonly -o $binary ./cmd/ones
         if ($LASTEXITCODE) { throw 'Backend build failed' }
@@ -426,21 +427,26 @@ try {
     $kafkaPort = if ($env:ONES_KAFKA_PORT) { $env:ONES_KAFKA_PORT } else { '59092' }
     $encodedPassword = [Uri]::EscapeDataString($pgPassword)
     Set-RelayEnvironment 'ONES_DATABASE_URL' "postgres://ones:${encodedPassword}@127.0.0.1:${pgPort}/${database}?sslmode=disable"
-    Set-RelayEnvironment 'ONES_HTTP_ADDR' "127.0.0.1:$ApiPort"
+    $apiListener = "127.0.0.1:$ApiPort"
+    $apiAuthority = ([Uri]"http://$apiListener").Authority
+    Set-RelayEnvironment 'ONES_HTTP_ADDR' $apiListener
+    Set-RelayEnvironment 'ONES_PLAIN_HTTP' '1'
+    Set-RelayEnvironment 'ONES_TENANT_ADDRESS_MODE' 'single'
+    Set-RelayEnvironment 'ONES_PRIMARY_DOMAIN' $apiAuthority
+    Set-RelayEnvironment 'ONES_AUTH_TRUSTED_PROXY_CIDRS' $null
     Set-RelayEnvironment 'ONES_WORKFLOW_JOBS' 'external'
     Set-RelayEnvironment 'ONES_KAFKA_BROKERS' "127.0.0.1:$kafkaPort"
     Set-RelayEnvironment 'ONES_KAFKA_TOPIC' $topic
     $liveGroup = "$topic-live"
     Set-RelayEnvironment 'ONES_KAFKA_EVENT_CONSUMER_GROUP' $liveGroup
-    foreach ($name in @('ONES_WEBHOOK_SIGNING_KEY', 'ONES_OIDC_ISSUER', 'ONES_OIDC_CLIENT_ID',
-            'ONES_OIDC_CLIENT_SECRET', 'ONES_OIDC_REDIRECT_URL', 'ONES_OIDC_CA_FILE', 'ONES_KAFKA_TLS', 'ONES_KAFKA_SASL_MECHANISM',
+    foreach ($name in @('ONES_WEBHOOK_SIGNING_KEY', 'ONES_KAFKA_TLS', 'ONES_KAFKA_SASL_MECHANISM',
             'ONES_KAFKA_SASL_USERNAME', 'ONES_KAFKA_SASL_PASSWORD')) {
         Set-RelayEnvironment $name $null
     }
     & $binary migrate
     if ($LASTEXITCODE) { throw 'Event relay acceptance database migration failed' }
     # The CLI also prints a one-time setup link. Keep the full output off the console.
-    $created = (& $binary create-tenant 'event-relay' 'Event relay fixture tenant' 'relay-admin' 'Event relay fixture administrator') -join "`n"
+    $created = (& $binary create-tenant 'event-relay' 'Event relay fixture tenant' --owner-login 'relay-admin' --owner-name 'Event relay fixture administrator') -join "`n"
     if ($LASTEXITCODE) { throw 'Could not create the event relay acceptance tenant' }
     $uuidV7 = '[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
     $ids = [regex]::Match($created, "(?m)^tenant: ($uuidV7)\r?\nmember: ($uuidV7)\r?$")
@@ -480,6 +486,7 @@ VALUES ('$tokenId', '$tenantId', '$adminMemberId', 'Event relay acceptance', dec
     $recordsPath = "/projects/$($project.id)/records"
     $settingsPath = "/spaces/$($space.id)/settings"
     Invoke-RelayApi 'POST' $recordsPath @{ typeId = 'issue'; title = 'First committed item' } | Out-Null
+    Update-RelaySpaceName 'Relay acceptance space before relay startup'
     if ($space.id -notmatch '^[0-9a-f-]{36}$' -or $project.id -notmatch '^[0-9a-f-]{36}$') {
         throw 'API did not return UUID identities for test scopes'
     }
@@ -504,7 +511,7 @@ SELECT NOT EXISTS (SELECT 1 FROM event_relay_queue WHERE published_at IS NULL)
     }
 
     $expectedCreates = 2
-    $expectedSettingsUpdates = 1
+    $expectedSettingsUpdates = 2
     if ($BrokerOutage) {
         $healthyMessages = [int](Read-RelayDatabase 'SELECT count(*) FROM event_relay_queue')
         Wait-Relay 'operator inspection and live Kafka consumer offsets' {
