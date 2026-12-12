@@ -103,6 +103,7 @@ async function run({ suffix, actors, api }) {
   await waitReceipt('applied')
   assert.equal((await api('GET', autoPath + '/node-flow')).nodes[0].state, 'completed')
   const completed = await submitNode(api, manualPath, 'review')
+  assert.equal(completed.nodes[0].state, 'completed')
   assert.deepEqual(completed.nodes[0].confirmedMemberIds.sort(), [actors.admin, actors.memberA].sort())
   assert.equal((await api('GET', recordPath(sourceProject, unrelated))).status, 'todo')
   const receipts = (await api('GET', runs, undefined, { role: 'memberA' })).items
@@ -155,7 +156,8 @@ async function run({ suffix, actors, api }) {
   await withdrawReturned()
   await submitNode(api, firstReviewPath, 'source-check')
   assert.equal((await waitForCompletion(lateAfterReturnPath, 'release-late')).status, 'done')
-  await submitNode(api, returnedPath, 'review')
+  const afterReturn = await submitNode(api, returnedPath, 'review')
+  assert.deepEqual(afterReturn.nodes[0].confirmedMemberIds.sort(), [actors.admin, actors.memberA].sort())
 
   const afterWithdrawal = await create(targetProject, 'release', '撤权后的发布', 'release', [actors.admin])
   await link(first, afterWithdrawal)
@@ -324,7 +326,11 @@ async function run({ suffix, actors, api }) {
   async function submitVotes(path) {
     // Pending opinions stay private. Withdraw the final vote while the gate is closed,
     // then submit it again once every linked prerequisite is complete.
+    const revision = (await api('GET', path)).revision
     const first = await enqueueNode(api, path, 'review', { role: 'memberA' })
+    const afterFirst = await api('GET', path + '/node-flow')
+    assert.equal(nodeState(afterFirst, 'review'), 'active')
+    assert.deepEqual(afterFirst.nodes[0].confirmedMemberIds, [])
     const last = await enqueueNode(api, path, 'review')
     assert.equal(first.expiresAt, undefined)
     assert.equal(last.expiresAt, undefined)
@@ -332,6 +338,8 @@ async function run({ suffix, actors, api }) {
       const current = await api('GET', path + '/node-flow')
       assert.equal(nodeState(current, 'review'), 'active')
       assert.deepEqual(current.nodes[0].confirmedMemberIds, [])
+      assert.equal(current.nodes[0].attempt, afterFirst.nodes[0].attempt)
+      assert.equal((await api('GET', path)).revision, revision)
       const endpoint = '/projects/' + targetProject.id + '/record-node-intents/' + last.id + ':withdraw'
       assert.deepEqual(await api('POST', endpoint, undefined, { status: 202 }), last)
     }

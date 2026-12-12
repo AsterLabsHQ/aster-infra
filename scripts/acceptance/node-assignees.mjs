@@ -66,7 +66,9 @@ async function run({ api, actors, suffix }) {
   const receipt = await api('POST', flowPath + '/nodes/triage:act', {
     revision: first.submissionRevision, attempt: first.attempt, action: 'confirm',
   }, { role: 'memberA', status: 202, headers: { 'Idempotency-Key': suffix } })
-  assert.equal(node(await flow('admin'), 'triage').state, 'active')
+  const pending = node(await flow('admin'), 'triage')
+  assert.equal(pending.state, 'active')
+  assert.deepEqual(pending.confirmedMemberIds, [])
   const withdrawn = await api('POST', projectPath + '/record-node-intents/' + receipt.id + ':withdraw',
     undefined, { role: 'memberA', status: 202 })
   assert.deepEqual(withdrawn, receipt)

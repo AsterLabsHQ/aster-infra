@@ -83,6 +83,16 @@ export async function publishSoftwareTemplate(api, template, reviewName) {
     ],
   })
   const release = await publishTemplate(api, draftPath, saved.draftRevision)
-  assert.equal(release.definition.workflows.find(flow => flow.id === 'delivery').nodeFlow.nodes.find(node => node.id === 'quality').name, reviewName)
+  const names = items => Object.fromEntries(items.map(item => [item.id, item.name]))
+  assert.deepEqual(names(release.definition.types), { story: '需求', defect: '缺陷', iteration: '迭代' })
+  assert.deepEqual(names(release.definition.roles), { lead: '研发负责人', reviewers: '联合评审人', publisher: '发布责任人' })
+  assert.deepEqual(names(release.definition.relations), { defects: '关联缺陷', stories: '迭代需求' })
+  assert.deepEqual(names(release.definition.fields), { proof: '验收记录' })
+  assert.deepEqual(names(release.definition.workflows), { delivery: '研发交付流程', repair: '缺陷修复', execution: '迭代执行' })
+  const delivery = release.definition.workflows.find(flow => flow.id === 'delivery')
+  assert.deepEqual(names(delivery.nodeFlow.nodes), { intake: '受理需求', implementation: '实现确认', quality: reviewName, ship: '发布确认' })
+  assert.deepEqual(names(delivery.statuses), { ready: '待评审', active: '交付中', released: '已上线' })
+  const repair = release.definition.workflows.find(flow => flow.id === 'repair')
+  assert.deepEqual(names(repair.statuses), { open: '待修复', done: '已修复' })
   return release.revision
 }

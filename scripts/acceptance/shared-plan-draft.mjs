@@ -49,6 +49,8 @@ async function run({ suffix, api, actors }) {
     roleAssignments: { lead: [actors.memberB], operator: [actors.memberA] } })
   const child = await api('POST', `${path}/records`, { ownerId: root.id, title: '交付材料', typeId: 'task' })
   const evidence = await api('POST', `${path}/records`, { title: '证据工作项 A', typeId: 'evidence' })
+  const member = (await api('GET', path + '/members')).items.find(item => item.id === actors.memberA)
+  assert.ok(member)
   const planPath = `${path}/records/${root.id}/plan`
   const range = (startDate) => ({ startDate, dueDate: startDate })
   await api('PUT', planPath, { ...await planVersion(api, planPath), milestones: [], nodeSchedules: [

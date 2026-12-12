@@ -6,6 +6,7 @@ await run(await startPilot('work-calendar'))
 async function run({ suffix, api, actors }) {
   const calendarPath = '/tenant/work-calendar'
   const baseline = await api('GET', calendarPath)
+  assert.deepEqual(baseline.rules, [])
   assert.equal(baseline.canEdit, true)
   assert.deepEqual(baseline.workingWeekdays, [1, 2, 3, 4, 5])
   assert.equal((await api('GET', calendarPath, undefined, { role: 'memberA' })).canEdit, false)

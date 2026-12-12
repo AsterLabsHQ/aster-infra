@@ -174,6 +174,12 @@ try {
         $processes += $workflowWorker
     }
 
+    # A custom scenario order may update the calendar before work-calendar runs.
+    if ($selected -contains 'work-calendar') {
+        $initialCalendar = Invoke-RestMethod -Uri "$apiOrigin/open/v1/tenant/work-calendar" -WebSession $admin.webSession
+        if ($initialCalendar.revision -ne 0) { throw 'Expected a new tenant to start at calendar revision zero' }
+    }
+
     $failures = @()
     $automationWorkerStarted = $false
     foreach ($name in $selected) {

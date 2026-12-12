@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { publishTemplate, startPilot, submitNode } from './harness.mjs'
-import { createFromTemplate } from './business-helpers.mjs'
+import { createAndRead, createFromTemplate } from './business-helpers.mjs'
 
 await run(await startPilot('business-line-role-appearance'))
 
@@ -102,7 +102,7 @@ async function run({ suffix, actors, api }) {
   assert.equal(createForm.conditionValues.expedited, false)
 
   const editor = { role: 'memberA' }
-  const create = (title, options) => api('POST', base + '/records', { typeId: 'issue', title, ...options }, editor)
+  const create = (title, options) => createAndRead(api, base + '/records', { typeId: 'issue', title, ...options }, editor)
   const assertRoles = (record, ids) => assert.deepEqual((record.roleDefinitions ?? []).map(({ id }) => id).sort(), ids)
   const ordinary = await create('常规交付无复核角色', { values: { check: true } })
   assertRoles(ordinary, ['owner'])

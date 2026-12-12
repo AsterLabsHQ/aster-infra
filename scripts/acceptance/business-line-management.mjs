@@ -112,6 +112,7 @@ async function run({ suffix, api, actors }) {
   const firstVote = await submitNode(api, itemPath, 'review', {
     until: flow => node(flow, 'review').state === 'active',
   })
+  assert.equal(node(firstVote, 'review').state, 'active')
   assert.deepEqual(node(firstVote, 'review').confirmedMemberIds, [])
   assert.deepEqual(firstVote.attempts.find(({ nodeId }) => nodeId === 'review').votes, [])
 

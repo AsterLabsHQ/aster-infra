@@ -49,11 +49,16 @@ async function run({ suffix, actors, api, origin }) {
     .items.map(({ id, projectId }) => [id, projectId]), [[first.id, incoming.id]])
   await api('POST', queryPath, { ...body, projects: [...body.projects, { projectId: unrelated.id }] }, { ...member, status: 404 })
 
-  const combined = await api('POST', queryPath, {
+  const search = {
     projects: [incoming, delivery].map(project => ({ projectId: project.id, query: { search: '交付' } })),
-  }, member)
+  }
+  const combined = await api('POST', queryPath, search, member)
   assert.deepEqual(combined.items.map(({ title, projectId }) => [title, projectId]),
     [[middle.title, delivery.id], [first.title, incoming.id]])
+  const projectNames = async () => new Map((await api('GET', '/projects', undefined, member)).items.map(p => [p.id, p.name]))
+  const names = await projectNames()
+  assert.deepEqual(combined.items.map(row => [row.title, names.get(row.projectId)]),
+    [[middle.title, delivery.name], [first.title, incoming.name]])
   const detail = '/projects/' + delivery.id + '/records/' + middle.id
   assert.equal((await api('GET', detail, undefined, member)).title, middle.title)
 
@@ -70,6 +75,10 @@ async function run({ suffix, actors, api, origin }) {
   await api('POST', queryPath, { ...body, cursor: appPage.nextCursor }, { ...app, status: 404 })
   await api('DELETE', memberPath(delivery))
   await api('POST', queryPath, { ...body, cursor: memberPage.nextCursor }, { ...member, status: 404 })
-  await api('GET', detail, undefined, { ...member, status: 404 })
+  const deniedPage = await api('POST', queryPath, search, { ...member, status: 404 })
+  assert.equal(deniedPage.items, undefined)
+  const deniedDetail = await api('GET', detail, undefined, { ...member, status: 404 })
+  assert.equal(deniedDetail.title, undefined)
+  assert.equal((await projectNames()).has(delivery.id), false)
   console.log('cross-project-query: member + OAuth project scope, per-project filters, merged pagination and revocation')
 }

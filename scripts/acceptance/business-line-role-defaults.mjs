@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { publishTemplate, startPilot } from './harness.mjs'
-import { createFromTemplate } from './business-helpers.mjs'
+import { createAndRead, createFromTemplate } from './business-helpers.mjs'
 
 await run(await startPilot('business-line-role-defaults'))
 
@@ -85,7 +85,7 @@ async function run({ suffix, actors, api }) {
   const editor = { role: 'memberA' }
   const path = projectPath + '/records'
   async function create(title, options, lineId, workflowId, roleAssignments) {
-    const detail = await api('POST', path, { typeId: 'request', title, ...options }, editor)
+    const detail = await createAndRead(api, path, { typeId: 'request', title, ...options }, editor)
     assert.equal(detail.businessLineId, lineId)
     assert.equal(detail.workflowId, workflowId)
     assert.deepEqual(detail.roleAssignments, roleAssignments)

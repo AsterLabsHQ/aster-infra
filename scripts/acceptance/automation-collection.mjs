@@ -43,7 +43,9 @@ const wrongDate = await api('POST', projectPath + '/records', {
 })
 
 const presetRule = await activate(preset)
+assert.equal(presetRule.name, preset.name)
 assert.deepEqual(presetRule.trigger, preset.trigger)
+assert.deepEqual(presetRule.conditions, preset.conditions)
 const configured = await api('GET', rulesPath + '/' + presetRule.id + '/collection-preview')
 assert.equal(Date.parse(configured.nextScheduledFor), Date.parse(startDate + 'T09:10:00Z'))
 assert.equal(configured.filterDate, startDate)

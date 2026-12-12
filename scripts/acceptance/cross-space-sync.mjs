@@ -97,7 +97,9 @@ async function run({ suffix, actors, api }) {
   assert.equal(receipts.length, 1)
   assert.ok(receipts[0].finishedAt)
   assert.ok(Object.keys(receipts[0]).every(key => ['id', 'status', 'code', 'attempts', 'createdAt', 'finishedAt'].includes(key)))
-  assert.equal((await api('GET', incomingRuns, undefined, { role: 'memberB', status: 404 })).code, 'project_not_found')
+  const deniedRuns = await api('GET', incomingRuns, undefined, { role: 'memberB', status: 404 })
+  assert.equal(deniedRuns.code, 'project_not_found')
+  assert.equal(deniedRuns.items, undefined)
   await api('GET', sync(source) + forward + '/runs', undefined, { status: 403 })
   assert.deepEqual((await api('GET', oppositeRuns)).items, [])
   const deliveryHistory = (await api('GET', deliveryPath + '/history', undefined, { role: 'memberA' })).items

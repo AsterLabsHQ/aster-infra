@@ -83,6 +83,7 @@ async function run({ api, actors, suffix }) {
     assert.equal(initial.item(nodeRow('build')).reason, 'node_task_containment')
     assert.deepEqual(initial.item(taskRow(downstream)).schedule, range('2027-01-19'))
     assert.ok(!initial.items.some(row => row.rowId === taskRow(unrelated)))
+    assert.deepEqual(await getPlan(), before)
     const conflict = await api('POST', planPath + '/schedule:preview', options([nodeRow('build')]), {
       status: 409,
     })

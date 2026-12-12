@@ -7,6 +7,8 @@ async function run({ suffix, actors, api }) {
   const name = '交付空间 ' + suffix
   const updatedName = '交付协作 ' + suffix
   const space = await api('POST', '/spaces', { name })
+  const initialList = await api('GET', '/spaces')
+  assert.equal(initialList.items.find(item => item.name === name)?.id, space.id)
   const spacePath = '/spaces/' + space.id
   const settingsPath = spacePath + '/settings'
   const read = (role = 'admin') => api('GET', settingsPath, undefined, { role })

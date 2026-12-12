@@ -20,6 +20,14 @@ function nodeWorkflow(id, name) {
   }
 }
 
+function compactTask(item) {
+  assert.ok(item.resourceId && item.typeId)
+  for (const key of ['workflowId', 'values', 'inputFieldIds', 'estimateMinutes']) {
+    assert.equal(Object.hasOwn(item, key), false, 'Linked save repeated ' + key)
+  }
+  return item
+}
+
 async function run({ suffix, api, actors }) {
   const space = await api('POST', '/spaces', { name: '流程资源库验收 ' + suffix })
   const templateName = '交付审核模板 ' + suffix
@@ -50,9 +58,9 @@ async function run({ suffix, api, actors }) {
     },
     taskTemplates: [
       { id: 'routine-pack', name: '常规工序', parentTypeId: 'delivery',
-        items: [{ id: 'prep-item', title: taskName, typeId: 'prep', resourceId: 'prep-resource' }] },
+        items: [compactTask({ id: 'prep-item', title: taskName, typeId: 'prep', resourceId: 'prep-resource' })] },
       { id: 'special-pack', name: '专项工序', parentTypeId: 'delivery',
-        items: [{ id: 'prep-item', title: taskName, typeId: 'prep', resourceId: 'prep-resource' }] },
+        items: [compactTask({ id: 'prep-item', title: taskName, typeId: 'prep', resourceId: 'prep-resource' })] },
     ],
   })
 
@@ -125,7 +133,7 @@ async function run({ suffix, api, actors }) {
     },
     taskTemplates: [
       { ...routinePack, items: [{ ...routinePack.items[0], resourceId: undefined }] },
-      { ...specialPack, items: [{ id: 'prep-item', typeId: 'prep', resourceId: 'prep-resource', title: taskName }] },
+      { ...specialPack, items: [compactTask({ id: 'prep-item', typeId: 'prep', resourceId: 'prep-resource', title: taskName })] },
     ],
   })
   const [routineFlow, specialFlow] = nextDraft.definition.workflows
@@ -151,6 +159,7 @@ async function run({ suffix, api, actors }) {
   assert.equal(await taskEstimate(newProject, specialWork, 'special-pack'), 90)
   assert.equal((await confirmNode(newProject, routineWork, 'memberA')).status, 'done')
   const firstVote = await confirmNode(newProject, specialWork, 'memberA', flow => flow.nodes[0].state === 'active')
+  assert.equal(firstVote.nodes[0].state, 'active')
   assert.deepEqual(firstVote.nodes[0].confirmedMemberIds, [])
   assert.deepEqual(firstVote.attempts[0].votes, [])
   const completed = await confirmNode(newProject, specialWork, 'memberB')
@@ -175,11 +184,11 @@ async function run({ suffix, api, actors }) {
   const linkedItem = { id: 'prep-item', title: '本项目整理专项资料', typeId: 'prep', resourceId: 'prep-resource' }
   await api('PUT', configurationPath, {
     revision: configuration.revision,
-    taskTemplates: configuration.taskTemplates.map(pack => pack.id === 'special-pack' ? { ...pack, items: [linkedItem] } : pack),
+    taskTemplates: configuration.taskTemplates.map(pack => pack.id === 'special-pack' ? { ...pack, items: [compactTask(linkedItem)] } : pack),
   })
   const savedConfig = await api('GET', configurationPath)
   const savedItem = savedConfig.taskTemplates.find(({ id }) => id === 'special-pack').items[0]
-  assert.equal(savedItem.title, linkedItem.title)
+  assert.equal(savedItem.title, '本项目整理专项资料')
   assert.equal(savedItem.estimateMinutes, 90)
   assert.equal(savedItem.resourceId, linkedItem.resourceId)
   console.log('workflow resources: authored, attached and detached reusable nodes and tasks, then verified template creation and project definition publication')

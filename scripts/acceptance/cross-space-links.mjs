@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { createProjectWithDefinition, createProject, publishProjectDefinition, startPilot } from './harness.mjs'
-import { oauthClient } from './cross-helpers.mjs'
+import { createProjectWithDefinition, createProject, startPilot } from './harness.mjs'
+import { oauthClient, setEndpointDisabled } from './cross-helpers.mjs'
 
 await run(await startPilot('cross-space-links'))
 
@@ -46,6 +46,7 @@ async function run({ suffix, actors, api, origin }) {
   await api('PUT', `/projects/${assetProject.id}/members/${actors.memberA}`, { role: 'admin' })
   await api('PUT', `/projects/${shotProject.id}/members/${actors.memberA}`, { role: 'editor' })
   await api('PUT', `/projects/${shotProject.id}/members/${actors.viewer}`, { role: 'viewer' })
+  await api('PUT', `/projects/${shotProject.id}/members/${actors.memberB}`, { role: 'editor' })
   const create = (project, typeId, title, workflowId) => api('POST', `/projects/${project.id}/records`, {
     typeId, title, ...(workflowId ? { workflowId } : {}),
   })
@@ -65,7 +66,16 @@ async function run({ suffix, actors, api, origin }) {
     source: { spaceId: source.id, projectId: shotProject.id, typeId: 'shot' },
     target: { spaceId: target.id, projectId: assetProject.id, typeId: 'asset', workflowIds: ['public-flow'] },
   }
-  const relation = await api('POST', sourceCatalog, proposal)
+  for (const [side, typeId] of [['source', inactiveShot.id], ['target', 'inactive-asset']]) {
+    const disabled = await api('POST', sourceCatalog, {
+      ...proposal, [side]: { ...proposal[side], typeId, workflowIds: [] },
+    }, { status: 409 })
+    assert.equal(disabled.code, 'work_item_type_disabled')
+  }
+  const proposed = await api('POST', sourceCatalog, proposal)
+  const relation = (await api('GET', sourceCatalog)).items.find(item => item.name === proposal.name)
+  assert.ok(relation)
+  assert.equal(relation.id, proposed.id)
   assert.equal(relation.state, 'pending')
   assert.equal(relation.sourceMax, 1)
   assert.deepEqual(relation.target, proposal.target)
@@ -73,16 +83,27 @@ async function run({ suffix, actors, api, origin }) {
   const connect = (record, options = {}) => api('POST', `${shotPath}/cross-space-links`, {
     relationId: relation.id, targetProjectId: assetProject.id, targetRecordId: record.id,
   }, { role: 'memberA', ...options })
-  await connect(asset, { status: 404 })
+  assert.equal((await connect(asset, { status: 404 })).code, 'cross_space_link_not_found')
 
-  const transition = (action, current) => api('POST', `${targetCatalog}/${relation.id}:${action}`,
-    { expectedRevision: current.revision }, { role: 'memberA' })
+  const transition = async (action, current) => {
+    const changed = await api('POST', `${targetCatalog}/${relation.id}:${action}`,
+      { expectedRevision: current.revision }, { role: 'memberA' })
+    const persisted = (await api('GET', targetCatalog, undefined, { role: 'memberA' })).items.find(item => item.id === relation.id)
+    assert.equal(persisted?.state, changed.state)
+    assert.equal(persisted.revision, changed.revision)
+    return persisted
+  }
   const active = await transition('accept', relation)
   assert.equal(active.state, 'active')
   assert.equal(active.revision, relation.revision + 1)
   assert.deepEqual((await list(shotPath, 'viewer')).relations, [])
 
+  await api('PUT', `/projects/${assetProject.id}/members/${actors.memberA}`, { role: 'editor' })
   const candidatesPath = `${shotPath}/cross-space-link-candidates?relationId=${relation.id}`
+  const sourceOnly = { role: 'memberB', status: 404 }
+  assert.equal((await api('GET', candidatesPath, undefined, sourceOnly)).code, 'cross_space_link_not_found')
+  assert.equal((await connect(asset, sourceOnly)).code, 'project_not_found')
+  assert.deepEqual((await list(shotPath)).items, [])
   const first = await api('GET', `${candidatesPath}&limit=1`, undefined, { role: 'memberA' })
   assert.equal(first.items.length, 1)
   assert.ok(first.nextCursor)
@@ -90,9 +111,12 @@ async function run({ suffix, actors, api, origin }) {
   assert.deepEqual([first.items[0].id, second.items[0].id].sort(), [asset.id, another.id].sort())
   assert.equal(second.nextCursor, undefined)
   assert.deepEqual((await api('GET', `${candidatesPath}&search=${encodeURIComponent('内部')}`, undefined, { role: 'memberA' })).items, [])
-  await connect(restricted, { status: 400 })
+  assert.equal((await connect(restricted, { status: 400 })).code, 'invalid_cross_space_link_endpoint')
 
-  const linking = await connect(asset)
+  const created = await connect(asset)
+  const linking = (await list(shotPath)).items.find(item => item.record.title === asset.title)
+  assert.ok(linking)
+  assert.equal(linking.id, created.id)
   assert.equal(linking.direction, 'outbound')
   assert.equal(linking.record.id, asset.id)
   assert.equal((await connect(asset)).id, linking.id)
@@ -113,13 +137,11 @@ async function run({ suffix, actors, api, origin }) {
   assert.equal(inbound.direction, 'inbound')
   assert.equal(inbound.record.id, shot.id)
 
-  const changeSourceType = disabled => publishProjectDefinition(api, '/projects/' + shotProject.id, {
-    types: [{ ...shotType, disabled }, inactiveShot],
-  })
   const reverseCandidates = `${assetPath}/cross-space-link-candidates?relationId=${relation.id}`
   const candidates = endpoint => api('GET', endpoint, undefined, { role: 'memberA' })
-  assert.deepEqual((await candidates(reverseCandidates)).items.map(({ id }) => id), [shot.id])
-  await changeSourceType(true)
+  await setEndpointDisabled(api, '/projects/' + shotProject.id, shotType.id, true, async () => {
+    assert.deepEqual((await candidates(reverseCandidates)).items.map(({ id }) => id), [shot.id])
+  })
   const rejected = await api('POST', sourceCatalog, {
     ...proposal, name: '停用后的过时申请', reverseName: '停用后的过时反向关系',
   }, { status: 409 })
@@ -132,7 +154,7 @@ async function run({ suffix, actors, api, origin }) {
   await api('DELETE', `${assetPath}/cross-space-links/${linking.id}`, undefined, { role: 'memberA', status: 204 })
   assert.deepEqual((await list(shotPath)).items, [])
   await connect(another, { status: 404 })
-  await changeSourceType(false)
+  await setEndpointDisabled(api, '/projects/' + shotProject.id, shotType.id, false)
   assert.deepEqual((await candidates(reverseCandidates)).items.map(({ id }) => id), [shot.id])
   const restored = await connect(another)
   assert.notEqual(restored.id, linking.id)
@@ -148,6 +170,7 @@ async function run({ suffix, actors, api, origin }) {
   const current = await connect(another)
   const afterRegrant = await subscriber.events(shotProject.id)
   assert.deepEqual(afterRegrant.map(event => event.resource.id), [restored.id, current.id])
+  await api('PUT', `/projects/${assetProject.id}/members/${actors.memberA}`, { role: 'admin' })
   const revoked = await transition('revoke', active)
   assert.equal(revoked.state, 'revoked')
   assert.equal(revoked.revision, active.revision + 1)

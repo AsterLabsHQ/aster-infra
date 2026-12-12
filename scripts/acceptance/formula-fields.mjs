@@ -11,10 +11,14 @@ async function run({ suffix, actors, api }) {
   const group = await api('POST', '/tenant/permission-groups', { name: groupName, memberIds: [actors.memberA] })
 
   const space = await api('POST', '/spaces', { name: spaceName })
+  const listedSpace = (await api('GET', '/spaces')).items.find(item => item.name === spaceName)
+  assert.equal(listedSpace?.id, space.id)
   for (const memberId of [actors.memberA, actors.memberB]) {
     await api('PUT', `/spaces/${space.id}/members/${memberId}`, { role: 'member' })
   }
   const template = await api('POST', '/templates', { spaceId: space.id, name: templateName, draftOnly: true })
+  const listedTemplate = (await api('GET', '/templates/drafts')).items.find(item => item.name === templateName)
+  assert.equal(listedTemplate?.id, template.id)
   const draftPath = '/templates/' + template.id + '/draft'
   const blank = await api('GET', draftPath)
   const field = (id, name, kind, formula) => ({ id, key: id, name, kind, formula })

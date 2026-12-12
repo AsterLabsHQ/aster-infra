@@ -36,12 +36,15 @@ async function run({ suffix, actors, api }) {
   const path = anchorLinks + '?relationId=references&direction=outbound&limit=30'
   const first = await api('GET', path, undefined, viewer)
   assert.equal(first.items.length, 30)
+  assert.equal(new Set(first.items.map(({ record }) => record.title)).size, 30)
   assert.ok(first.nextCursor)
   assert.deepEqual((await api('GET', anchorLinks + '?direction=inbound', undefined, viewer)).items, [])
   const second = await api('GET', path + '&cursor=' + encodeURIComponent(first.nextCursor), undefined, viewer)
   assert.equal(second.nextCursor, undefined)
   const titles = page => page.items.map(({ record }) => record.title)
   assert.deepEqual([...titles(first), ...titles(second)].sort(), names.sort())
+  const unrestricted = await api('GET', anchorLinks + '?limit=100', undefined, viewer)
+  assert.equal(JSON.stringify(unrestricted).includes(privateItem.title), false)
   const linked = first.items[0].record
   const reverse = await api('GET', records + '/' + linked.id + '/links?direction=inbound', undefined, viewer)
   assert.deepEqual(titles(reverse), [anchor.title])
@@ -53,6 +56,7 @@ async function run({ suffix, actors, api }) {
   assert.equal(afterRemove.length, 30)
   assert.equal(afterRemove.includes(linked.title), false)
   await api('POST', projectPath + '/links', { relationId: 'references', sourceId: anchor.id, targetId: linked.id })
+  assert.equal(titles(await api('GET', path)).includes(linked.title), true)
   assert.deepEqual(titles(await all()).sort(), names.sort())
   console.log('record-links: paged outbound links, navigated to inbound links, filtered a restricted record, and refreshed after both mutations')
 }

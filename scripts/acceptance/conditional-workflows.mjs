@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { publishTemplate, startPilot } from './harness.mjs'
-import { createFromTemplate } from './business-helpers.mjs'
+import { createAndRead, createFromTemplate } from './business-helpers.mjs'
 
 await run(await startPilot('conditional-workflows'))
 
@@ -76,7 +76,7 @@ async function run({ suffix, api, actors }) {
   assert.deepEqual(form.workflowSelectionRules, rules)
   await api('PUT', `${projectPath}/members/${actors.memberA}`, { role: 'editor' })
 
-  const create = options => api('POST', projectPath + '/records', { typeId: 'request', ...options }, { role: 'memberA' })
+  const create = options => createAndRead(api, projectPath + '/records', { typeId: 'request', ...options }, { role: 'memberA' })
   const automatic = await create({ title: '新产品应急请求', values: { critical: true }, expectedWorkflowId: 'incident' })
   assert.equal(automatic.workflowId, 'incident')
   const nodeState = await api('GET', `${projectPath}/records/${automatic.id}/node-flow`)

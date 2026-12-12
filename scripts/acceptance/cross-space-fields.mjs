@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { createProjectWithDefinition, publishProjectDefinition, startPilot } from './harness.mjs'
+import { createProjectWithDefinition, startPilot } from './harness.mjs'
+import { setEndpointDisabled } from './cross-helpers.mjs'
 
 await run(await startPilot('cross-space-fields'))
 
@@ -86,8 +87,15 @@ async function run({ suffix, actors, api }) {
   const saved = await api('GET', draftPath)
   const [view, reusedView] = saved.definition.forms[0].detailLayout.tabs[0].relatedViews
   const [mapped] = saved.definition.aggregateFields
+  assert.deepEqual(saved.definition.types[0].crossSpaceFields, [field])
   assert.deepEqual(mapped, aggregate)
+  assert.equal(view.id, relatedViews[0].id)
+  assert.equal(view.name, relatedViews[0].name)
   assert.deepEqual(view.sources, [localSource, crossSource])
+  assert.deepEqual(view.columns, [...columns, crossOnly])
+  assert.equal(reusedView.name, relatedViews[1].name)
+  assert.deepEqual(reusedView.sources, [localSource, expedite])
+  assert.deepEqual(reusedView.columns, columns)
   assert.deepEqual(reusedView.columns.at(-1), view.columns[3])
   const release = await api('POST', draftPath + ':publish', { draftRevision: saved.draftRevision })
   async function makeProject(name, definition) {
@@ -148,12 +156,13 @@ async function run({ suffix, actors, api }) {
     fieldConditions: [{ fieldId: availability.id, kind: 'select', operator: 'eq', value: approved }],
     byBusinessLine: [{ businessLineId: releaseLine.id, titleContains: '稳定',
       fieldConditions: [{ fieldId: channels.id, kind: 'multi_select', operator: 'contains', value: 'stable' }] }],
-    bySourceField: [{ id: 'numbered', titleContains: '发布 R',
+    bySourceField: [{ id: randomUUID(), titleContains: '发布 R',
       when: [{ fieldId: track.id, kind: 'select', operator: 'eq', value: 'numbered' }] }],
   } }
   await api('PUT', bindingsPath, { expectedRevision: unbound.revision, bindings: [selectedBinding] })
   const bindings = await api('GET', bindingsPath)
   assert.equal(bindings.revision, 1)
+  assert.match(bindings.bindings[0].candidateScope.bySourceField[0].id, /^[a-f0-9-]{36}$/)
   assert.deepEqual(bindings.bindings, [selectedBinding])
   const sibling = await makeProject('同模板独立项目', sourceConfig)
   assert.deepEqual((await api('GET', '/projects/' + sibling.id + '/cross-space-field-bindings')).bindings, [])
@@ -180,7 +189,8 @@ async function run({ suffix, actors, api }) {
     workflowId: 'release', sourceValues: { [track.id]: 'numbered' },
   }, member)
   assert.deepEqual(byTrack.items.map(({ id }) => id).sort(), fixedCandidates.filter((id) => id !== unnumbered.id))
-  await api('GET', candidatesPath, undefined, { role: 'memberB', status: 404 })
+  const deniedCandidates = await api('GET', candidatesPath, undefined, { role: 'memberB', status: 404 })
+  assert.equal(deniedCandidates.code, 'cross_space_link_not_found')
 
   const recordsPath = requestPath + '/records'
   const values = { [field.id]: [{ projectId: targetProject.id, recordId: batch.id }] }
@@ -207,6 +217,9 @@ async function run({ suffix, actors, api }) {
   }, member)
   assert.equal(record.businessLineId, releaseLine.id)
   const recordPath = recordsPath + '/' + record.id
+  const persisted = await api('GET', recordPath, undefined, member)
+  assert.equal(persisted.title, title)
+  assert.equal(persisted.businessLineId, releaseLine.id)
   const sameProjectPeer = await api('POST', recordsPath, { typeId: 'request', workflowId: 'investigation', title: '同项目研究需求' })
   await api('POST', requestPath + '/links', { relationId: 'requests', sourceId: record.id, targetId: sameProjectPeer.id })
   const aggregatePath = recordPath + '/related-views/' + encodeURIComponent(view.id)
@@ -263,9 +276,17 @@ async function run({ suffix, actors, api }) {
   assert.deepEqual(viewCandidates.items.map(({ id }) => id).sort(), [batch.id, alternate.id].sort())
   assert.ok(viewCandidates.viewGuard?.snapshot)
   assert.deepEqual((await api('GET', viewCandidatesPath, undefined, { role: 'memberB' })).items, [])
-  await api('POST', edges, {
-    targetProjectId: targetProject.id, targetRecordId: alternate.id, view: viewCandidates.viewGuard,
-  }, member)
+  const attachment = { targetProjectId: targetProject.id, targetRecordId: alternate.id, view: viewCandidates.viewGuard }
+  const deniedLink = await api('POST', edges, {
+    relationId: relation.id, targetProjectId: targetProject.id, targetRecordId: alternate.id,
+  }, { role: 'memberB', status: 404 })
+  assert.equal(deniedLink.code, 'project_not_found')
+  assert.equal((await api('POST', edges, attachment, { status: 409 })).code, 'stale_cross_space_view')
+  await api('PUT', targetPath + '/members/' + actors.memberA, { role: 'viewer' })
+  assert.equal((await api('POST', edges, attachment, { ...member, status: 403 })).code, 'project_read_only')
+  assert.deepEqual((await api('GET', edges)).items, [])
+  await api('PUT', targetPath + '/members/' + actors.memberA, { role: 'editor' })
+  await api('POST', edges, attachment, member)
   const latestLink = (await api('GET', recordPath + '/cross-space-links')).items[0]
   assert.equal(latestLink.record.id, alternate.id)
   assert.ok(!(await api('GET', viewCandidatesPath, undefined, member)).items.some(({ id }) => id === alternate.id))
@@ -304,10 +325,9 @@ async function run({ suffix, actors, api }) {
   assert.equal((await api('GET', recordPath + '/cross-space-links')).items[0].record.id, alternate.id)
   await api('PUT', bindingsPath, { expectedRevision: cleared.revision, bindings: [selectedBinding] })
 
-  const setDisabled = disabled => publishProjectDefinition(api, targetPath, {
-    types: targetDefinition.types.map(type => ({ ...type, disabled })),
+  await setEndpointDisabled(api, targetPath, 'batch', true, async () => {
+    assert.deepEqual((await api('GET', candidatesPath, undefined, member)).items.map(({ id }) => id).sort(), fixedCandidates)
   })
-  await setDisabled(true)
   assert.deepEqual((await api('GET', candidatesPath, undefined, member)).items, [])
   const rejected = await api('POST', recordsPath, {
     typeId: 'request', title: '停用批次不可用于创建', crossSpaceFieldValues: values,
@@ -316,7 +336,10 @@ async function run({ suffix, actors, api }) {
   assert.equal((await api('GET', recordsPath)).items.some(({ title }) => title === '停用批次不可用于创建'), false)
   await unlink(latestLink)
   assert.deepEqual((await api('GET', recordPath + '/cross-space-links')).items, [])
-  await setDisabled(false)
+  await setEndpointDisabled(api, targetPath, 'batch', false, async () => {
+    assert.deepEqual((await api('GET', candidatesPath, undefined, member)).items, [])
+  })
+  assert.deepEqual((await api('GET', candidatesPath, undefined, member)).items.map(({ id }) => id).sort(), fixedCandidates)
   const createdTitle = '稳定发布 R7 · 从关联视图新建'
   const prepareRelatedCreate = async title => {
     const options = await api('GET', recordPath + '/cross-space-related-view-create-options?' + viewQuery, undefined, member)
@@ -361,7 +384,7 @@ async function run({ suffix, actors, api }) {
   assert.deepEqual(createdLocally.sourceIds, [localSource.id])
   await api('DELETE', requestPath + '/links/requests/' + record.id + '/' + sameProjectPeer.id, undefined, { ...member, status: 204 })
   // Include the local item created above and leave the cross-space item on the next page.
-  const pageSize = 4
+  const pageSize = 30
   let sameClassificationLocal
   for (let index = 1; index < pageSize; index += 1) {
     const local = await api('POST', recordsPath, { typeId: 'request', workflowId: 'investigation', title: '本地分页需求 ' + index,
@@ -370,31 +393,45 @@ async function run({ suffix, actors, api }) {
     if (index === pageSize - 1) sameClassificationLocal = local
   }
 
-  const capabilities = await api('POST', aggregatePath + ':query', { limit: 1 }, member)
+  // Time each actual HTTP round trip, including reading and decoding the response.
+  // Do not print opaque query cursors or session material.
+  const query = async (body, options) => {
+    const { cursor, ...params } = body
+    const label = JSON.stringify({ role: options.role, ...params, continuation: Boolean(cursor) })
+    const start = performance.now()
+    try {
+      return await api('POST', aggregatePath + ':query', body, options)
+    } finally {
+      console.log(`POST related-views/${view.id}:query ${label} ${(performance.now() - start).toFixed(1)} ms`)
+    }
+  }
+  const capabilities = await query({ limit: 1 }, member)
   assert.deepEqual(capabilities.items.map(({ recordId }) => recordId), [sameClassificationLocal.id])
   assert.ok(!capabilities.columns.some(({ id }) => id === crossOnly.id))
   assert.ok(capabilities.operationColumns.some(({ id }) => id === crossOnly.id))
-  const sourceCapabilities = await api('POST', aggregatePath + ':query', { limit: 1 }, { role: 'memberB' })
+  const sourceCapabilities = await query({ limit: 1 }, { role: 'memberB' })
   assert.ok(sourceCapabilities.operationColumns.some(({ id }) => id === mapped.id))
   assert.ok(!sourceCapabilities.operationColumns.some(({ id }) => id === crossOnly.id))
 
   const allRows = { limit: pageSize, filter: { fieldId: mapped.id, operator: 'is_set' }, sortColumnId: mapped.id, sortDirection: 'desc' }
-  const localPage = await api('POST', aggregatePath + ':query', allRows, member)
+  const localPage = await query(allRows, member)
   assert.equal(localPage.items.length, pageSize)
   assert.ok(localPage.items.every(item => item.projectId === requestProject.id))
   assert.equal(localPage.items.at(-1).recordId, sameClassificationLocal.id)
   assert.ok(localPage.nextCursor)
   assert.ok(!localPage.columns.some(column => column.id === crossOnly.id))
-  const peerPage = await api('POST', aggregatePath + ':query', { ...allRows, cursor: localPage.nextCursor }, member)
+  const peerPage = await query({ ...allRows, cursor: localPage.nextCursor }, member)
   assert.deepEqual(peerPage.items.map(item => item.recordId), [alternate.id])
-  assert.ok(peerPage.columns.some(column => column.id === crossOnly.id))
+  assert.equal(peerPage.columns.find(column => column.id === crossOnly.id)?.name, crossOnly.name)
+  assert.equal(peerPage.items[0].title, alternate.title)
+  assert.ok(peerPage.items[0].displayValues[crossOnly.id].includes('稳定轨道'))
   assert.equal(peerPage.nextCursor, undefined)
 
   const queryOperations = {
     filter: { fieldId: mapped.id, operator: 'eq', value: '允许关联' },
     sortColumnId: mapped.id, sortDirection: 'desc', groupColumnId: mapped.id,
   }
-  const queryOne = (input) => api('POST', aggregatePath + ':query', { ...queryOperations, limit: 1, ...input }, member)
+  const queryOne = (input) => query({ ...queryOperations, limit: 1, ...input }, member)
   const firstMatchingPage = await queryOne()
   assert.deepEqual(firstMatchingPage.items.map(({ recordId }) => recordId), [sameClassificationLocal.id])
   assert.ok(firstMatchingPage.nextCursor)
@@ -409,10 +446,10 @@ async function run({ suffix, actors, api }) {
   assert.equal(firstMatchingPage.items[0].groupKey, secondMatchingPage.items[0].groupKey)
   assert.equal(firstMatchingPage.items[0].values[mapped.id], 'z-local-approved')
   assert.equal(secondMatchingPage.items[0].values[mapped.id], approved)
-  const ownProjectMatches = await api('POST', aggregatePath + ':query', queryOperations, { role: 'memberB' })
+  const ownProjectMatches = await query(queryOperations, { role: 'memberB' })
   assert.deepEqual(ownProjectMatches.items.map(({ recordId }) => recordId), [sameClassificationLocal.id])
   assert.equal(ownProjectMatches.nextCursor, undefined)
-  const changedQuery = await api('POST', aggregatePath + ':query', {
+  const changedQuery = await query({
     ...queryOperations, limit: 1, cursor: firstMatchingPage.nextCursor, sortDirection: 'asc',
   }, { ...member, status: 400 })
   assert.equal(changedQuery.code, 'invalid_cursor')

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { publishTemplate, startPilot } from './harness.mjs'
-import { createFromTemplate } from './business-helpers.mjs'
+import { createAndRead, createFromTemplate } from './business-helpers.mjs'
 
 await run(await startPilot('business-line-forms'))
 
@@ -54,8 +54,7 @@ async function run({ suffix, api, actors }) {
   const form = async type => (await api('GET', projectPath + '/record-types/' + type + '/create-form', undefined, editor)).businessLine
   const records = projectPath + '/records'
   async function create(typeId, title, options, lineId, workflowId) {
-    const record = await api('POST', records, { typeId, title, ...options }, editor)
-    const detail = await api('GET', records + '/' + record.id, undefined, editor)
+    const detail = await createAndRead(api, records, { typeId, title, ...options }, editor)
     assert.equal(detail.businessLineId, lineId)
     assert.equal(detail.workflowId, workflowId)
   }

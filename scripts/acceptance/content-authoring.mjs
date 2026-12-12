@@ -3,9 +3,17 @@ import { publishTemplate } from './harness.mjs'
 
 export async function publishProduction(api, spaceId, name) {
   const template = await api('POST', '/templates', { spaceId, name, draftOnly: true })
+  assert.ok(template.id)
+  assert.equal(template.spaceId, spaceId)
   const draftPath = '/templates/' + template.id + '/draft'
   const blank = await api('GET', draftPath)
-  assert.deepEqual(blank.definition.types, [])
+  for (const section of ['types', 'fields', 'relations', 'rollups', 'workflows', 'roles', 'forms']) {
+    assert.deepEqual(blank.definition[section] ?? [], [], 'Unexpected ' + section + ' in a new template')
+  }
+  for (const section of ['modules', 'taskTemplates', 'automationTemplates']) {
+    assert.deepEqual(blank.configuration[section] ?? [], [], 'Unexpected ' + section + ' in a new template')
+  }
+  assert.deepEqual(blank.sharedViews, [])
   const type = (id, name, extra) => ({ id, key: id, name, fieldBindings: [], roleIds: [], workflowIds: [], ...extra })
   const task = (id, name) => type(id, name, {
     isTask: true,
@@ -30,7 +38,7 @@ export async function publishProduction(api, spaceId, name) {
           visibilityRules: [{ id: 'private', name: '限制保密资产', match: 'all', participants: true,
             conditions: [{ fieldId: 'secret', operator: 'equals', value: true }] }],
         }),
-        type('shot', '镜头'), task('model', '建模工序'), task('rig', '绑定工序'),
+        type('shot', '镜头'), task('model', '建模任务'), task('rig', '绑定任务'),
       ],
       fields: [
         { id: 'category', key: 'category', name: '资产分类', kind: 'select',
@@ -39,8 +47,8 @@ export async function publishProduction(api, spaceId, name) {
         { id: 'cost', key: 'cost', name: '制作报价', kind: 'number' },
         { id: 'review', key: 'review', name: '评审意见', kind: 'text' },
       ],
-      roles: [role('model', '建模负责人'), role('rig', '绑定负责人'), role('lead', '制作统筹'), role('qa', '终审人', true)],
-      relations: [relation('cast', '出场角色', 'shot', 'character'), relation('props', '场景道具', 'shot', 'prop'),
+      roles: [role('model', '建模负责人', true), role('rig', '绑定负责人'), role('lead', '制作统筹'), role('qa', '终审人', true)],
+      relations: [relation('cast', '出场角色', 'shot', 'character'), relation('props', '使用道具', 'shot', 'prop'),
         relation('model', '建模资产', 'model', 'character'), relation('rig', '绑定资产', 'rig', 'character')],
       rollups: [rollup('size', '出场角色数', 'count'), rollup('cost-sum', '出场角色报价合计', 'sum', 'cost')],
       forms: [{ id: 'signoff', key: 'signoff', name: '制作终审表单', typeId: 'asset', context: 'transition',
@@ -56,8 +64,20 @@ export async function publishProduction(api, spaceId, name) {
       }],
     },
     modules: [{ id: 'tracking', name: '镜头跟踪', typeId: 'shot' }],
-    taskTemplates: [{ id: 'pack', name: '角色制作工序', parentTypeId: 'asset', items: [work('model', '建模'), work('rig', '绑定')] }],
+    taskTemplates: [{ id: 'pack', name: '角色制作工序', parentTypeId: 'asset', items: [work('model', '建模'), { ...work('rig', '绑定'), dependsOn: ['model'] }] }],
   })
+  const authored = await api('GET', draftPath)
+  const names = (items, key = 'name') => Object.fromEntries(items.map(item => [item.id, item[key]]))
+  const definition = authored.definition
+  assert.deepEqual(names(definition.types), { asset: '资产', shot: '镜头', model: '建模任务', rig: '绑定任务' })
+  assert.deepEqual(names(definition.fields), { category: '资产分类', review: '评审意见', secret: '保密资产', cost: '制作报价' })
+  assert.deepEqual(names(definition.fields.find(field => field.id === 'category').options, 'label'), { character: '角色', prop: '道具' })
+  assert.deepEqual(names(definition.roles), { model: '建模负责人', rig: '绑定负责人', lead: '制作统筹', qa: '终审人' })
+  assert.deepEqual(names(definition.relations), { cast: '出场角色', props: '使用道具', model: '建模资产', rig: '绑定资产' })
+  assert.deepEqual(names(definition.rollups), { size: '出场角色数', 'cost-sum': '出场角色报价合计' })
+  assert.deepEqual(names(definition.workflows[0].nodeFlow.nodes), { lead: '启动制作', model: '检查模型', rig: '检查绑定', qa: '连贯终审' })
+  assert.equal(authored.configuration.modules[0].typeId, 'shot')
+  assert.equal(authored.configuration.taskTemplates[0].parentTypeId, 'asset')
   const release = await publishTemplate(api, draftPath, saved.draftRevision)
   assert.equal(release.revision, 1)
   return { templateId: template.id, draftPath, saved }

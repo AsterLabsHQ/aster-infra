@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { publishTemplate, startPilot } from './harness.mjs'
-import { createFromTemplate } from './business-helpers.mjs'
+import { createAndRead, createFromTemplate } from './business-helpers.mjs'
 
 await run(await startPilot('conditional-role-defaults'))
 
@@ -10,6 +10,8 @@ async function run({ suffix, actors, api }) {
   const projectName = '第一团队 ' + suffix
   const space = await api('POST', '/spaces', { name: spaceName })
   const template = await api('POST', '/templates', { name: templateName, spaceId: space.id, draftOnly: true })
+  assert.ok(space.id && template.id)
+  assert.equal(template.spaceId, space.id)
   const draftPath = '/templates/' + template.id + '/draft'
   const blank = await api('GET', draftPath)
   assert.deepEqual(blank.definition.types, [])
@@ -50,6 +52,7 @@ async function run({ suffix, actors, api }) {
   const release = await publishTemplate(api, draftPath, authored.draftRevision)
   assert.equal(release.revision, 1)
   const project = await createFromTemplate(api, { name: projectName, spaceId: space.id, templateId: template.id, templateRevision: 1 })
+  assert.equal(project.templateRevision, 1)
   const projectPath = '/projects/' + project.id
   const bindingPath = projectPath + '/role-default-bindings'
   const snapshot = ({ revision, keys, bindings }) => ({ revision, keys, bindings })
@@ -68,7 +71,7 @@ async function run({ suffix, actors, api }) {
     bindings: [{ key: 'general-review', memberIds: [actors.memberA] }, { key: 'payments-review', memberIds: [actors.memberB] }],
   })
 
-  const create = (title, values) => api('POST', projectPath + '/records', {
+  const create = (title, values) => createAndRead(api, projectPath + '/records', {
     typeId: 'request', title, values, expectedRoleDefaultsRevision: 1,
   }, { role: 'memberA' })
   const payments = await create('支付评审', { category: 'payments' })

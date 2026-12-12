@@ -77,7 +77,8 @@ async function run({ api, actors, suffix }) {
   const binding = await api('GET', ownerPath(authored.id))
   assert.equal(binding.nodeId, 'review')
   await api('PUT', ownerPath(authored.id), { bindingRevision: binding.bindingRevision, nodeId: 'verify' })
-  assert.ok((await tasks('verify')).items.some(task => task.id === authored.id))
+  const movedTask = (await tasks('verify')).items.find(task => task.id === authored.id)
+  assert.equal(movedTask?.title, authored.title)
 
   const setPath = ownerPath(participant.id)
   const move = { bindingRevision: (await api('GET', setPath)).bindingRevision, nodeId: 'verify' }

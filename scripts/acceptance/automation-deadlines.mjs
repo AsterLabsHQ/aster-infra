@@ -72,6 +72,20 @@ const stopped = await api('PATCH', projectPath + '/records/' + item.id, { revisi
 assert.equal((await preview(launch, stopped)).reasonCode, 'recurrence_stopped')
 assert.equal((await preview(launch, undated)).status, 'skipped')
 
+// An event preview must still work after configuring deadline-based rules.
+const eventRule = await api('PUT', rulesPath + '/event-preview', {
+  name: '事件试算', enabled: false, installationId,
+  trigger: { eventType: 'work_item.created', typeId: 'issue' }, action: preset.action,
+})
+const history = await api('GET', projectPath + '/records/' + undated.id + '/history')
+const createdEvent = history.items.find(event => event.type === 'work_item.created')
+assert.ok(createdEvent?.id)
+const eventResult = await api('POST', rulesPath + '/event-preview:preview', { eventId: createdEvent.id })
+assert.equal(eventResult.status, 'would_apply')
+assert.equal(eventResult.ruleId, eventRule.id)
+assert.equal(eventResult.eventId, createdEvent.id)
+assert.equal((await api('GET', projectPath + '/records/' + undated.id)).revision, undated.revision)
+
 const date = launchDate
 const memberId = actors.admin
 const nodeTitle = '按节点日期试算的交付'
@@ -96,13 +110,16 @@ const nodeRule = {
 }
 const nodePath = rulesPath + '/node-start'
 const selected = await api('PUT', nodePath, nodeRule)
+assert.deepEqual(selected.trigger, nodeRule.trigger)
 const earliest = await preview(selected, record)
 assert.equal(earliest.status, 'would_apply')
 assert.equal(earliest.sourceNodeId, 'verify')
+assert.equal(earliest.sourceNodeAttempt, 1)
 assert.equal(Date.parse(earliest.scheduledFor), Date.parse(date + 'T09:00:00Z'))
 const { nodeIds, ...allNodes } = nodeRule.trigger
 const cleared = await api('PUT', nodePath, { ...nodeRule, trigger: allNodes, expectedRevision: selected.revision })
 assert.equal(cleared.revision, selected.revision + 1)
+assert.equal(cleared.trigger.nodeId, undefined)
 assert.equal(cleared.trigger.nodeIds, undefined)
 assert.equal((await preview(cleared, record)).sourceNodeId, 'archive')
 
@@ -118,6 +135,9 @@ for (const [source, target, selector] of [
   const dwell = await api('PUT', rulesPath + '/dwell-' + source, {
     name: source + ' 停留十五分钟', enabled: false, installationId, action: preset.action,
     trigger: { ...selector, eventType: 'work_item.dwell_elapsed', dwell: { source, durationMinutes: 15 } },
+  })
+  assert.deepEqual(dwell.trigger, {
+    ...selector, eventType: 'work_item.dwell_elapsed', dwell: { source, durationMinutes: 15 },
   })
   const result = await preview(dwell, target)
   assert.equal(result.status, 'would_apply')
@@ -136,7 +156,13 @@ const options = {
     deadline: { source: 'planned_due_date', offsetDays: 0, localTime: clock.slice(0, 5), timeZone: 'UTC' } },
   action: { kind: 'set_fields', values: { marker: '到期执行成功' } },
 }
-const rule = await api('PUT', rulePath, options)
+await api('PUT', rulePath, options)
+const rule = (await api('GET', rulesPath)).items.find(item => item.id === 'one-shot')
+assert.ok(rule)
+assert.equal(rule.enabled, true)
+assert.equal(rule.installationId, installationId)
+assert.deepEqual(rule.trigger.deadline, options.trigger.deadline)
+assert.ok(Date.parse(rule.updatedAt) <= deadline.valueOf(), 'rule must be enabled before the first slot')
 await api('PATCH', itemPath, { revision: stopped.revision, schedule: { dueDate: day } })
 const recurringName = '项目日期循环执行'
 const recurringPath = rulesPath + '/recurring-live'

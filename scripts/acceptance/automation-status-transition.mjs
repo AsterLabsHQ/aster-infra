@@ -27,6 +27,7 @@ const creation = history.items.find(({ type }) => type === 'work_item.created')
 assert.ok(creation)
 
 const rule = await activate(preset)
+assert.deepEqual(rule.action, preset.action)
 const preview = await api('POST', rules + '/' + rule.id + ':preview', { eventId: creation.id, expectedRevision: rule.revision })
 assert.equal(preview.status, 'would_apply')
 assert.deepEqual((await api('GET', rules + '/' + rule.id + '/runs')).items, [])

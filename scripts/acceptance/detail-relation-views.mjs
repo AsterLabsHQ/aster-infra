@@ -111,6 +111,9 @@ async function run({ suffix, actors, api }) {
     assert.deepEqual(new Set(linked.items.map(item => item.record.id)), new Set([visible.id, otherVisible.id]))
     assert.ok(linked.items.every(item => item.relationId === relationId && item.direction === direction))
     assert.equal(JSON.stringify(linked).includes(privateValue), false)
+    assert.equal(JSON.stringify(linked).includes('审核意见'), false)
+    assert.equal(JSON.stringify(linked).includes(hiddenTitle), false)
+    assert.equal(JSON.stringify(linked).includes(unmatchedTitle), false)
     assert.equal(JSON.stringify(linked).includes('紧急'), true)
     const firstPage = await api('GET', linksPath + '&limit=1', undefined, viewer)
     assert.equal(firstPage.items.length, 1)
@@ -125,6 +128,7 @@ async function run({ suffix, actors, api }) {
     assert.equal(columns.some(column => column.field?.name === '审核意见'), false)
     const admin = await api('GET', linksPath)
     assert.equal(admin.items.length, 3)
+    assert.equal(admin.items.some(item => item.record.title === unmatchedTitle), false)
     assert.ok(admin.items.some(item => item.record.title === hiddenTitle))
     assert.ok(admin.items.some(item => item.record.values?.secret === privateValue))
   }

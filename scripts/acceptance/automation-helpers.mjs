@@ -11,6 +11,13 @@ export async function setupAutomation(api, suffix, definition, automationTemplat
     draftRevision: blank.draftRevision, name, definition: { ...blank.definition, ...definition }, automationTemplates,
   })
   assert.deepEqual(saved.configuration.automationTemplates.map(item => item.id).sort(), automationTemplates.map(item => item.id).sort())
+  for (const preset of automationTemplates) {
+    const stored = saved.configuration.automationTemplates.find(item => item.id === preset.id)
+    assert.equal(stored.name, preset.name)
+    assert.deepEqual(stored.trigger, preset.trigger)
+    assert.deepEqual(stored.action, preset.action)
+    assert.deepEqual(stored.conditions ?? [], preset.conditions ?? [])
+  }
   const release = await publishTemplate(api, draftPath, saved.draftRevision)
   const project = await createProject(api, { name: '规则项目 ' + suffix, spaceId: space.id, templateId: template.id,
     templateRevision: release.revision, templateParts: ['automationTemplates'] })
@@ -28,6 +35,8 @@ export async function setupAutomation(api, suffix, definition, automationTemplat
 
   async function activate(preset) {
     const item = catalog.items.find(item => item.id === preset.id)
+    assert.equal(item.name, preset.name)
+    assert.deepEqual(item.conditions ?? [], preset.conditions ?? [])
     assert.deepEqual(item.trigger, preset.trigger)
     assert.deepEqual(item.action, preset.action)
     assert.equal(item.rule, undefined)
@@ -35,6 +44,8 @@ export async function setupAutomation(api, suffix, definition, automationTemplat
       installationId, expectedConfigRevision: catalog.configRevision,
     })
     assert.deepEqual(rule.trigger, preset.trigger)
+    assert.deepEqual(rule.action, preset.action)
+    assert.deepEqual(rule.conditions ?? [], preset.conditions ?? [])
     assert.equal(rule.enabled, true)
     assert.equal(rule.installationId, installationId)
     return rule

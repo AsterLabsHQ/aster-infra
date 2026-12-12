@@ -71,6 +71,8 @@ async function run({ suffix, api }) {
   })
 
   const target = await api('POST', '/templates', { name: targetName, spaceId: targetSpace.id, draftOnly: true })
+  assert.ok(target.id)
+  assert.equal(target.spaceId, targetSpace.id)
   const draftPath = '/templates/' + target.id + '/draft'
   const before = await api('GET', draftPath)
   assert.deepEqual(before.definition.types, [])

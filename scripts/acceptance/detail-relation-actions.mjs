@@ -59,6 +59,15 @@ async function run({ suffix, actors, api }) {
   // A bounded relation requires project administration on the existing anchor.
   const denied = await api('POST', anchorLinks, { ...scope, recordId: existing.id }, { ...member, status: 403 })
   assert.equal(denied.code, 'record_link_capacity_forbidden')
+  const boundedSource = records + '/' + anchor.id + '/related-views/' + views[0].id + '/sources/' + sourceId
+  await api('GET', boundedSource + '/create-options', undefined, { role: 'viewer', status: 403 })
+  const deniedBatch = await api('POST', boundedSource + ':attach', {
+    items: [{ projectId: project.id, recordId: existing.id }],
+    localGuard: { expectedConfigRevision: scope.expectedConfigRevision, expectedFormId: scope.expectedFormId,
+      expectedAnchorRevision: scope.expectedAnchorRevision },
+  }, { ...member, status: 403 })
+  assert.equal(deniedBatch.code, 'record_link_capacity_forbidden')
+  assert.deepEqual((await api('GET', anchorLinks)).items, [])
   await api('PUT', path + '/members/' + actors.memberA, { role: 'admin' })
   const refreshed = await api('GET', records + '/' + anchor.id + '/link-candidates?' +
     new URLSearchParams({ viewId: views[0].id, sourceId }), undefined, member)

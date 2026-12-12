@@ -76,6 +76,8 @@ async function run({ api, actors, suffix }) {
   const routine = await create(path, '常规交付走兜底', false)
   const flow = (projectPath, id) => api('GET', projectPath + '/records/' + id + '/node-flow')
   const urgentFlow = await flow(path, urgent.id)
+  assert.equal(nodeOf(urgentFlow, 'intake').attempt, 1)
+  assert.match(nodeOf(urgentFlow, 'intake').assigneeRevision, /^[0-9a-f]{64}$/)
   assert.deepEqual(nodeOf(urgentFlow, 'intake').assigneeIds, [actors.memberA])
   assert.deepEqual(nodeOf(urgentFlow, 'review').assigneeIds, [actors.memberA, actors.memberB])
   assert.deepEqual(nodeOf(await flow(path, routine.id), 'intake').assigneeIds, [actors.memberB])

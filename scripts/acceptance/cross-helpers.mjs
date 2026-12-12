@@ -17,3 +17,30 @@ export async function oauthClient(origin, credential, scope) {
   assert.ok(token.access_token)
   return { headers: { Authorization: 'Bearer ' + token.access_token } }
 }
+
+// Changing a project draft must not change the live endpoints until publication.
+export async function setEndpointDisabled(api, projectPath, typeId, disabled, beforePublish) {
+  const path = projectPath + '/definition-draft'
+  const draft = await api('GET', path)
+  const types = draft.configuration.types.map(type => type.id === typeId ? { ...type, disabled } : type)
+  const saved = await api('PUT', path, {
+    revision: draft.revision, baseProjectRevision: draft.baseProjectRevision,
+    configuration: { ...draft.configuration, types },
+  })
+  const version = { revision: saved.revision, baseProjectRevision: saved.baseProjectRevision }
+  const preview = await api('POST', path + ':preview', version)
+  assert.deepEqual(preview.issues, [])
+  assert.equal(preview.canPublish, true)
+  assert.ok(preview.previewHash)
+  assert.deepEqual(preview.changes.map(({ kind, id, action }) => [kind, id, action]), [['type', typeId, 'updated']])
+  assert.deepEqual(preview.affectedTypes.map(item => item.typeId), [typeId])
+  await beforePublish?.()
+  const live = await api('POST', path + ':publish', { ...version, previewHash: preview.previewHash })
+  assert.equal(live.revision, saved.baseProjectRevision + 1)
+  const release = await api('GET', projectPath + '/definition-releases/' + live.revision)
+  assert.equal(release.isCurrent, true)
+  assert.equal(release.draftRevision, saved.revision)
+  assert.equal(release.revision, live.revision)
+  assert.equal(release.configuration.revision, live.revision)
+  assert.equal(release.configuration.types.find(type => type.id === typeId).disabled ?? false, disabled)
+}

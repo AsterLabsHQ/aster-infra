@@ -1,19 +1,25 @@
 import assert from 'node:assert/strict'
-import { createProject, eventually, publishProjectDefinition, startPilot, submitNode } from './harness.mjs'
-import { startSchedule } from './planning-helpers.mjs'
+import { createProject, enqueueNode, eventually, publishProjectDefinition, startPilot, submitNode } from './harness.mjs'
+import { planVersion, startSchedule } from './planning-helpers.mjs'
 
 const externalReviewPreset = {
   id: 'external-review', peerKey: 'review-source', nodeId: 'audit', direction: 'peer_to_local',
   sourceDate: 'start', targetDate: 'start', offsetWorkdays: 3,
 }
 
-await run(await startPilot('record-plan'))
-
 async function activityRevision(api, path, activityId, options) {
   const current = await api('GET', path + '/plan/activity-revision?activityId=' + encodeURIComponent(activityId), undefined, options)
   assert.equal(current.activityId, activityId)
   return current.revision
 }
+
+const planRecordKey = id => 'record:' + id
+const rowsByID = plan => Object.fromEntries(plan.rows.map(row => [row.id, row]))
+const fs = predecessorId => ({ predecessorId, kind: 'finish_to_start' })
+const ff = predecessorId => ({ predecessorId, kind: 'finish_to_finish' })
+const scheduled = (edge, scheduleLinked = true) => ({ ...edge, scheduleLinked })
+
+await run(await startPilot('record-plan'))
 
 async function run({ suffix, api, actors }) {
   const space = await api('POST', '/spaces', { name: '计划表空间 ' + suffix })
@@ -81,8 +87,7 @@ async function run({ suffix, api, actors }) {
   const planPath = recordPath(parent.id) + '/plan'
   const member = { role: 'memberA' }
   const overview = await api('GET', planPath, undefined, member)
-  const planRecordKey = (id) => 'record:' + id
-  const rowsByID = (plan) => Object.fromEntries(plan.rows.map((row) => [row.id, row]))
+
   assert.equal(overview.canEdit, true)
   assert.deepEqual(overview.settings, { nodeSchedules: [], milestones: [] })
   assert.deepEqual(new Set(overview.rows.map(({ recordId }) => recordId)), new Set([parent.id, build.id, test.id]))
@@ -114,11 +119,13 @@ async function run({ suffix, api, actors }) {
   assert.notEqual(saved.revision, initial.revision)
   const stale = await api('PUT', planPath, initial, { status: 409 })
   assert.equal(stale.code, 'stale_record_plan_revision')
-  await api('PUT', planPath, {
+  const changedSettings = await api('PUT', planPath, {
     recordRevision: privileged.recordRevision, revision: saved.revision,
     nodeSchedules: [{ nodeId: 'prepare', schedule: { ...initial.nodeSchedules[0].schedule, dueDate: '2026-12-08' } }],
     milestones: [{ id: 'release', title: '版本交付', date: '2026-12-09' }],
   })
+  assert.notEqual(changedSettings.revision, saved.revision)
+  assert.equal((await api('GET', planPath)).settings.revision, changedSettings.revision)
   const changed = await api('GET', planPath, undefined, member)
   assert.equal(changed.recordRevision, overview.recordRevision)
   assert.equal(changed.settings.milestones[0].title, '版本交付')
@@ -142,9 +149,7 @@ async function run({ suffix, api, actors }) {
   assert.equal(staleRecord.code, 'stale_revision')
 
   const dependencyPath = (id) => planPath + '/task-dependencies/' + id
-  const fs = (predecessorId) => ({ predecessorId, kind: 'finish_to_start' })
-  const ff = (predecessorId) => ({ predecessorId, kind: 'finish_to_finish' })
-  const scheduled = (edge, scheduleLinked = true) => ({ ...edge, scheduleLinked })
+
   const beforeStart = await edit(test.id, { status: 'in_progress' }, 409)
   assert.equal(beforeStart.code, 'task_predecessors_incomplete')
   const revisionFor = id => activityRevision(api, recordPath(parent.id), planRecordKey(id))
@@ -155,7 +160,18 @@ async function run({ suffix, api, actors }) {
   const revision = await revisionFor(test.id)
   const dependency = { revision, set: [scheduled(ff(build.id), false)] }
   await api('PATCH', dependencyPath(test.id), dependency, { role: 'viewer', status: 403 })
-  await api('PATCH', dependencyPath(test.id), dependency)
+  const hiddenDependency = await api('PATCH', dependencyPath(test.id), {
+    revision: await activityRevision(api, recordPath(parent.id), planRecordKey(test.id), member), set: [ff(concealed.id)],
+  }, { ...member, status: 404 })
+  assert.equal(hiddenDependency.code, 'task_dependency_endpoint_not_found')
+  const updatedDependency = await api('PATCH', dependencyPath(test.id), dependency)
+  assert.notEqual(updatedDependency.revision, revision)
+  assert.equal((await api('GET', planPath)).settings.revision, changedSettings.revision)
+  const equivalent = await api('PATCH', dependencyPath(test.id), {
+    revision: updatedDependency.revision, set: [ff(build.id)],
+  })
+  assert.equal(equivalent.revision, updatedDependency.revision)
+  assert.equal(rowsByID(denied)[planRecordKey(test.id)].canEditTaskDependencies ?? false, false)
   const afterDependency = await api('GET', planPath, undefined, member)
   const testRow = rowsByID(afterDependency)[planRecordKey(test.id)]
   assert.deepEqual(testRow.taskDependencies, [scheduled(ff(build.id), false)])
@@ -183,9 +199,162 @@ async function run({ suffix, api, actors }) {
   const repeated = await api('GET', planPath, undefined, member)
   assert.deepEqual(rowsByID(repeated)[planRecordKey(nextBatch.id)].taskDependencies, [scheduled(fs(repeatedBuild.id))])
 
+  await verifyMixedDependencies({ api, actors, projectPath, recordPath, parent, concealed, member, edit })
+  await verifyStartDependencies({ api, actors, member, projectPath, recordPath, edit })
   await verifyCrossProjectDependencies({ api, actors, space, template, release, projectPath, recordPath })
-  await verifyPresets({ api, actors, projectPath, recordPath, draftPath, name, release })
+  await verifyPresets({ api, actors, projectPath, recordPath, draftPath, name, release, concealedPlanPath: planPath })
+  assert.equal(rowsByID(await api('GET', planPath, undefined, member))[planRecordKey(build.id)].baseDurationWorkdays, 1)
   console.log('record plan: visibility, scoped revisions, dependency gates, joint scheduling, workflow and template presets')
+}
+
+// The API acknowledges submission with 202. Inspect committed state while the
+// gate is closed, then withdraw the pending opinion before releasing the gate.
+async function assertBlockedConfirmation(api, projectPath, path, nodeId, actors) {
+  const member = { role: 'memberA' }
+  const independent = await api('POST', projectPath + '/records', {
+    title: '独立节点可提交 ' + path.split('/').at(-1), typeId: 'delivery', taskTemplate: { skip: true },
+    roleAssignments: { publisher: [actors.memberA] },
+  })
+  const readFlow = () => api('GET', path + '/node-flow', undefined, member)
+  const before = await readFlow()
+  const receipt = await enqueueNode(api, path, nodeId, member)
+  // Wait for a later intent in this same project to commit before checking
+  // the gated node. A read immediately after the 202 can precede any worker.
+  await submitNode(api, projectPath + '/records/' + independent.id, 'prepare', member)
+  const current = await readFlow()
+  const blocked = current.nodes.find(node => node.nodeId === nodeId)
+  assert.equal(blocked.state, 'active')
+  assert.deepEqual(blocked.confirmedMemberIds, [])
+  assert.deepEqual(current, before)
+  const withdrawn = await api('POST', projectPath + '/record-node-intents/' + receipt.id + ':withdraw',
+    undefined, { ...member, status: 202 })
+  assert.deepEqual(withdrawn, receipt)
+  assert.deepEqual(await readFlow(), before)
+}
+
+async function verifyMixedDependencies({ api, actors, projectPath, recordPath, parent, concealed, member, edit }) {
+  const path = recordPath(parent.id)
+  const planPath = path + '/plan'
+  const dependencyPath = id => planPath + '/task-dependencies/' + id
+  const publish = 'node:' + parent.id + ':publish'
+  const plan = () => api('GET', planPath)
+  const initial = await plan()
+  const change = async (targetId, changes, status = 200) => api('PATCH', planPath + '/activity-dependencies', {
+    targetId, revision: await activityRevision(api, path, targetId), ...changes,
+  }, { status })
+  const audit = 'node:' + parent.id + ':audit'
+  const makeTask = (title) => api('POST', projectPath + '/records', { ownerId: parent.id, title, typeId: 'task' }, member)
+  const materials = await makeTask('复核材料')
+  const notes = await makeTask('发布说明')
+  const postReview = await makeTask('发布复盘')
+  const linkedTask = planRecordKey(materials.id)
+  const notesKey = planRecordKey(notes.id)
+  const postReviewKey = planRecordKey(postReview.id)
+  const nodeRevision = rowsByID(initial)[publish].activityRevision
+  assert.equal(nodeRevision, await activityRevision(api, path, publish))
+  const attached = await change(publish, { set: [scheduled(ff(linkedTask), false)] })
+  const withMaterial = await plan()
+  const nodeRow = rowsByID(withMaterial)[publish]
+  assert.notEqual(nodeRow.activityRevision, nodeRevision)
+  assert.equal(nodeRow.activityRevision, attached.revision)
+  assert.equal(withMaterial.settings.revision, initial.settings.revision)
+  assert.deepEqual(nodeRow.activityDependencies, [scheduled(ff(linkedTask), false)])
+  const staleActivity = await change(publish, { revision: nodeRevision, set: [ff(audit)] }, 409)
+  assert.equal(staleActivity.code, 'stale_revision')
+  const activityPath = planPath + '/activity-dependencies'
+  const hiddenEdge = await api('PATCH', activityPath, {
+    revision: await activityRevision(api, path, publish, member), targetId: publish, set: [ff(planRecordKey(concealed.id))],
+  }, { ...member, status: 404 })
+  assert.equal(hiddenEdge.code, 'plan_activity_dependency_endpoint_not_found')
+  await api('PATCH', activityPath, {
+    targetId: publish, revision: attached.revision, set: [ff(audit)],
+  }, { role: 'viewer', status: 403 })
+  const withAudit = await change(publish, { set: [ff(audit)] })
+  const notesLinked = await change(notesKey, { set: [fs(publish)] })
+  await change(postReviewKey, { set: [ff(publish)] })
+  assert.equal(withAudit.recordId, parent.id)
+  assert.equal(notesLinked.recordId, notes.id)
+  const mixedCycle = await api('PATCH', dependencyPath(materials.id), {
+    revision: await activityRevision(api, path, linkedTask), set: [ff(notes.id)],
+  }, { status: 409 })
+  assert.equal(mixedCycle.code, 'task_dependency_cycle')
+
+  const notesBlocked = await edit(notes.id, { status: 'in_progress' }, 409)
+  assert.equal(notesBlocked.code, 'plan_activity_predecessors_incomplete_for_start')
+  await edit(postReview.id, { status: 'in_progress' })
+  const reviewBlocked = await edit(postReview.id, { status: 'done' }, 409)
+  assert.equal(reviewBlocked.code, 'plan_activity_predecessors_incomplete_for_finish')
+  await assertBlockedConfirmation(api, projectPath, path, 'publish', actors)
+  await edit(materials.id, { status: 'in_progress' })
+  await edit(materials.id, { status: 'done' })
+  await assertBlockedConfirmation(api, projectPath, path, 'publish', actors)
+  await submitNode(api, path, 'audit', member)
+  const publishDone = await submitNode(api, path, 'publish', member)
+  assert.equal(publishDone.status, 'done')
+  const notesStarted = await edit(notes.id, { status: 'in_progress' })
+  const reviewDone = await edit(postReview.id, { status: 'done' })
+  assert.equal(notesStarted.status, 'in_progress')
+  assert.equal(reviewDone.status, 'done')
+
+  await change(publish, { remove: [linkedTask] })
+  const finalPlan = await api('GET', planPath, undefined, member)
+  assert.deepEqual(rowsByID(finalPlan)[publish].activityDependencies, [scheduled(ff(audit))])
+  const readerRows = rowsByID(await api('GET', planPath, undefined, { role: 'viewer' }))
+  assert.equal(readerRows[publish].canEditActivityDependencies ?? false, false)
+}
+
+async function verifyStartDependencies({ api, actors, member, projectPath, recordPath, edit }) {
+  const startParent = await api('POST', projectPath + '/records', {
+    title: '节点启动依赖验收', typeId: 'delivery', roleAssignments: { publisher: [actors.memberA] },
+  })
+  const gate = await api('POST', projectPath + '/records', { ownerId: startParent.id, title: '发布前置任务', typeId: 'task' }, member)
+  const removableGate = await api('POST', projectPath + '/records', { ownerId: startParent.id, title: '可解除的复审前置', typeId: 'task' }, member)
+  const startPlanPath = recordPath(startParent.id) + '/plan'
+  const startFlowPath = recordPath(startParent.id) + '/node-flow'
+  const startActivityPath = startPlanPath + '/activity-dependencies'
+  const startKey = (id) => 'node:' + startParent.id + ':' + id
+  const startNode = (nodeFlow, id) => nodeFlow.nodes.find(({ nodeId }) => nodeId === id)
+  const startPlan = () => api('GET', startPlanPath, undefined, member)
+  const getStartFlow = () => api('GET', startFlowPath, undefined, member)
+  const startRecord = recordPath(startParent.id)
+  const update = async (id, changes, status = 200) => api('PATCH', startActivityPath, {
+    targetId: startKey(id), revision: await activityRevision(api, startRecord, startKey(id)), ...changes,
+  }, { status })
+  const impossible = await update('prepare', { set: [fs(planRecordKey(gate.id))] }, 409)
+  assert.equal(impossible.code, 'plan_activity_dependency_predecessor_incomplete')
+  await update('publish', { set: [fs(planRecordKey(gate.id))] })
+  const nodeStartDraft = await startPlan()
+  assert.deepEqual(rowsByID(nodeStartDraft)[startKey('publish')].activityDependencies, [scheduled(fs(planRecordKey(gate.id)))])
+  const auditGates = await update('audit', { set: [fs(startKey('publish')), fs(planRecordKey(removableGate.id))] })
+  assert.equal(await activityRevision(api, startRecord, startKey('audit')), auditGates.revision)
+  const waiting = await submitNode(api, startRecord, 'prepare', member)
+  assert.equal(waiting.status, 'active')
+  for (const id of ['publish', 'audit']) {
+    assert.equal(startNode(waiting, id).state, 'waiting')
+    assert.equal(startNode(waiting, id).attempt, 0)
+    assert.equal(waiting.attempts.some(({ nodeId }) => nodeId === id), false)
+    assert.equal(startNode(waiting, id).canSubmit, undefined)
+  }
+  const waitingRows = rowsByID(await startPlan())
+  assert.equal(waitingRows[startKey('publish')].status, 'waiting')
+  assert.equal(waitingRows[startKey('publish')].actualStartAt, undefined)
+
+  await edit(gate.id, { status: 'in_progress' })
+  await edit(gate.id, { status: 'done' })
+  const woke = await eventually(getStartFlow, flow => startNode(flow, 'publish').state === 'active', 'publish activation')
+  assert.equal(startNode(woke, 'publish').attempt, 1)
+  assert.equal(startNode(woke, 'publish').state, 'active')
+  assert.equal(startNode(woke, 'audit').state, 'waiting')
+  const justStarted = rowsByID(await startPlan())[startKey('publish')]
+  assert.ok(Number.isFinite(Date.parse(justStarted.actualStartAt)))
+  assert.equal(justStarted.actualStartAt, woke.attempts.find(({ nodeId }) => nodeId === 'publish').openedAt)
+  const publishFirst = await submitNode(api, startRecord, 'publish', member)
+  assert.equal(startNode(publishFirst, 'audit').state, 'waiting')
+  await update('audit', { remove: [planRecordKey(removableGate.id)] })
+  const afterRemoval = await eventually(getStartFlow, flow => startNode(flow, 'audit').state === 'active', 'removed dependency')
+  assert.equal(startNode(afterRemoval, 'audit').attempt, 1)
+  assert.equal(startNode(afterRemoval, 'audit').state, 'active')
+  assert.equal((await submitNode(api, startRecord, 'audit', member)).status, 'done')
 }
 
 async function verifyCrossProjectDependencies({ api, actors, space, template, release, projectPath, recordPath }) {
@@ -205,6 +374,12 @@ async function verifyCrossProjectDependencies({ api, actors, space, template, re
     revision: await currentRevision(), targetId, kind: 'finish_to_start',
     predecessor: { projectId: peer.id, rootRecordId: predecessor.id, activityId: 'record:' + predecessor.id },
   }
+  const invisible = await api('PATCH', targetRoute, { ...edit, revision: await currentRevision(member) }, { ...member, status: 404 })
+  assert.equal(invisible.code, 'cross_project_plan_dependency_not_found')
+  const unknownPeer = await api('PATCH', targetRoute, {
+    ...edit, predecessor: { ...edit.predecessor, rootRecordId: target.id, activityId: targetId },
+  }, { status: 404 })
+  assert.equal(unknownPeer.code, 'cross_project_plan_dependency_not_found')
   await api('PUT', memberPath, { role: 'editor' })
   const denied = await api('PATCH', targetRoute, { ...edit, revision: await currentRevision(member) }, { ...member, status: 403 })
   assert.equal(denied.code, 'record_plan_topology_admin_required')
@@ -243,7 +418,9 @@ async function verifyCrossProjectDependencies({ api, actors, space, template, re
   const waiting = await submitNode(api, nextPath, 'audit', member)
   assert.equal(node(waiting, 'publish').state, 'waiting')
   await submitNode(api, sourceRootPath, 'prepare')
-  await eventually(() => getFlow(nextPath, member), state => node(state, 'publish').state === 'active', 'cross-project wakeup')
+  const activated = await eventually(() => getFlow(nextPath, member), state => node(state, 'publish').state === 'active', 'cross-project wakeup')
+  assert.equal(node(activated, 'publish').state, 'active')
+  assert.equal(node(activated, 'publish').attempt, node(waiting, 'publish').attempt + 1)
   const history = await api('GET', nextPath + '/history', undefined, member)
   const activation = history.items.find(({ type, data }) => type === 'work_item.node_activated' && data.nodeId === 'publish')
   assert.equal(activation.actor.kind, 'system')
@@ -264,6 +441,18 @@ async function verifyCrossProjectDependencies({ api, actors, space, template, re
   const hiddenScope = await api('GET', scopePath(recordPath(target.id)), undefined, { ...member, status: 403 })
   assert.equal(hiddenScope.code, 'record_plan_schedule_authority_required')
   assert.equal(JSON.stringify(hiddenScope).includes(peer.id), false)
+
+  // Retain authority on the requested project but not on its peer.
+  const peerAdmins = peerPath + '/members/'
+  await api('PUT', peerAdmins + actors.memberB, { role: 'admin' })
+  await api('PUT', peerAdmins + actors.admin, { role: 'editor' })
+  try {
+    const incomplete = await api('GET', scopePath(recordPath(target.id)), undefined, { status: 409 })
+    assert.equal(incomplete.code, 'record_plan_schedule_incomplete_scope')
+    assert.equal(JSON.stringify(incomplete).includes(peer.id), false)
+  } finally {
+    await api('PUT', peerAdmins + actors.admin, { role: 'admin' }, { role: 'memberB' })
+  }
   const schedule = {
     plans: jointScope.plans.map(({ projectId, recordId }) => ({ projectId, recordId })),
     anchorDate: '2026-12-14',
@@ -417,6 +606,7 @@ async function verifyCrossProjectDependencies({ api, actors, space, template, re
   const cleared = await api('PUT', bindingPath, { expectedRevision: defaults.revision, expectedConfigRevision: defaults.configRevision, bindings: [] })
   assert.equal(cleared.revision, defaults.revision + 1)
   const plain = await api('POST', configuredPath + '/records', { ...configuredRecord, title: '停用绑定后创建' })
+  assert.equal((await api('GET', configuredPath + '/records/' + plain.id + '/plan')).pendingCrossProjectDateRules, undefined)
   assert.deepEqual(await api('GET', rulesPath(configuredPath + '/records/' + plain.id)), { items: [] })
   assert.deepEqual(await api('GET', rulesPath(automaticPath)), automaticRules)
 }
@@ -456,7 +646,7 @@ async function verifyDateRules(api, path) {
   assert.deepEqual(restored.dateRules, inherited.dateRules)
 }
 
-async function verifyPresets({ api, actors, projectPath, recordPath, draftPath, name, release }) {
+async function verifyPresets({ api, actors, projectPath, recordPath, draftPath, name, release, concealedPlanPath }) {
   const member = { role: 'memberA' }
   const createDelivery = (title) => api('POST', projectPath + '/records', {
     title, typeId: 'delivery', roleAssignments: { publisher: [actors.memberA] },
@@ -544,6 +734,8 @@ async function verifyPresets({ api, actors, projectPath, recordPath, draftPath, 
   assert.equal(node(fastWaiting, 'publish').state, 'waiting')
   assert.equal(node(await act(fast, 'audit'), 'publish').state, 'active')
 
+  await verifyLinkedSchedule({ api, actors, projectPath, recordPath, concealedPlanPath })
+
   const draft = await api('GET', draftPath)
   const pack = draft.configuration.taskTemplates.find(item => item.id === 'delivery-pack')
   pack.parentWorkflowId = 'delivery-flow'
@@ -556,10 +748,387 @@ async function verifyPresets({ api, actors, projectPath, recordPath, draftPath, 
   ]
   const saved = await api('PUT', draftPath, { draftRevision: draft.draftRevision, name, taskTemplates: [pack] })
   const { configuration } = await api('POST', draftPath + ':publish', { draftRevision: saved.draftRevision })
+  const authored = configuration.taskTemplates.find(item => item.id === 'delivery-pack')
+  assert.equal(authored.parentWorkflowId, 'delivery-flow')
+  assert.equal(authored.defaultOnCreate, true)
+  assert.equal(authored.items.find(({ id }) => id === 'build').durationWorkdays, 4)
+  assert.deepEqual(authored.nodeDependencies, pack.nodeDependencies)
   const contentPath = projectPath + '/configuration'
   const { revision } = await api('GET', contentPath)
   await api('PUT', contentPath, { revision, taskTemplates: configuration.taskTemplates })
   await verifyTaskTemplate(api, actors, projectPath, recordPath)
+}
+
+async function verifyLinkedSchedule({ api, actors, projectPath, recordPath, concealedPlanPath }) {
+  const member = { role: 'memberA' }
+  const calendarPath = '/tenant/work-calendar'
+  const calendar = await api('GET', calendarPath)
+  const published = await api('PUT', calendarPath, {
+    revision: calendar.revision, workingWeekdays: [1, 2, 3, 4, 5],
+    rules: [{ date: '2026-12-05', working: true }, { date: '2026-12-07', working: false }],
+  })
+  try {
+    await verifyBatchSchedule({ api, actors, projectPath, recordPath, concealedPlanPath, member, published })
+    await verifyDirectScheduleDraft({ api, actors, projectPath, recordPath })
+  } finally {
+    await api('PUT', calendarPath, {
+      revision: published.revision, workingWeekdays: calendar.workingWeekdays, rules: calendar.rules ?? [],
+    })
+  }
+}
+
+async function verifyBatchSchedule({ api, actors, projectPath, recordPath, concealedPlanPath, member, published }) {
+  const root = await api('POST', projectPath + '/records', {
+    title: '联动排期验收', typeId: 'delivery', roleAssignments: { publisher: [actors.memberA] },
+  })
+  const build = await api('POST', projectPath + '/records', {
+    ownerId: root.id, title: '联动实施', typeId: 'task', schedule: { estimateMinutes: 75 },
+  }, member)
+  const review = await api('POST', projectPath + '/records', {
+    ownerId: root.id, title: '联动验收', typeId: 'task',
+  }, member)
+  const planPath = recordPath(root.id) + '/plan'
+  const previewPath = planPath + '/schedule:preview'
+  const applyPath = planPath + '/schedule:apply'
+  const getPlan = () => api('GET', planPath)
+  const nodeKey = (id) => 'node:' + root.id + ':' + id
+  const buildKey = 'record:' + build.id
+  const reviewKey = 'record:' + review.id
+  for (const [targetId, predecessorId, kind] of [
+    [buildKey, nodeKey('prepare'), 'finish_to_start'],
+    [reviewKey, nodeKey('publish'), 'finish_to_finish'],
+  ]) {
+    await api('PATCH', planPath + '/activity-dependencies', {
+      targetId, revision: await activityRevision(api, recordPath(root.id), targetId), set: [{ predecessorId, kind }],
+    })
+  }
+  const milestones = [{ id: 'delivery-point', title: '交付里程碑', date: '2026-12-11' }]
+  await api('PUT', planPath, { ...await planVersion(api, planPath), nodeSchedules: [], milestones })
+  const initial = await getPlan()
+  const input = { anchorDate: '2026-12-04', direction: 'forward', durations: [{ rowId: buildKey, workdays: 2 }] }
+  await api('POST', previewPath, input, { role: 'viewer', status: 403 })
+  const incomplete = await api('POST', concealedPlanPath + '/schedule:preview', {
+    anchorDate: input.anchorDate, direction: 'forward',
+  }, { ...member, status: 403 })
+  assert.equal(incomplete.code, 'record_plan_schedule_authority_required')
+
+  const preview = await api('POST', previewPath, input)
+  assert.equal(preview.calendarRevision, published.revision)
+  assert.equal(preview.planRevision, 1)
+  assert.equal((await api('POST', previewPath, input)).previewHash, preview.previewHash)
+  const expected = [
+    [nodeKey('prepare'), { startDate: '2026-12-04', dueDate: '2026-12-04' }],
+    [nodeKey('audit'), { startDate: '2026-12-08', dueDate: '2026-12-10' }],
+    [nodeKey('publish'), { startDate: '2026-12-11', dueDate: '2026-12-11' }],
+    [buildKey, { startDate: '2026-12-05', dueDate: '2026-12-08', estimateMinutes: 75 }],
+    [reviewKey, { startDate: '2026-12-11', dueDate: '2026-12-11' }],
+  ]
+  assert.deepEqual(new Map(preview.items.map(({ rowId, schedule }) => [rowId, schedule])), new Map(expected))
+  const audit = preview.items.find(({ rowId }) => rowId === nodeKey('audit'))
+  assert.equal(audit.baseDurationWorkdays, 3)
+  assert.equal(audit.workdays, 3)
+  assert.ok(preview.items.every(({ changed }) => changed))
+  assert.deepEqual(await getPlan(), initial)
+  const applied = await api('POST', applyPath, { ...input, previewHash: preview.previewHash })
+  assert.equal(applied.planRevision, preview.planRevision + 1)
+  const committed = await getPlan()
+  assert.equal(committed.recordRevision, initial.recordRevision)
+  assert.notEqual(committed.settings.revision, initial.settings.revision)
+  assert.deepEqual(committed.settings.milestones, milestones)
+  const committedRows = new Map(committed.rows.map((row) => [row.id, row]))
+  for (const [id, schedule] of expected) assert.deepEqual(committedRows.get(id).schedule, schedule)
+  for (const id of [buildKey, reviewKey]) {
+    assert.notEqual(committedRows.get(id).recordRevision, initial.rows.find((row) => row.id === id).recordRevision)
+  }
+  const stale = await api('POST', applyPath, { ...input, previewHash: preview.previewHash }, { status: 409 })
+  assert.equal(stale.code, 'stale_record_plan_schedule_preview')
+  const unchanged = await api('POST', previewPath, input)
+  assert.ok(unchanged.items.every(({ changed }) => !changed))
+  assert.equal((await api('POST', applyPath, { ...input, previewHash: unchanged.previewHash })).changedCount, 0)
+  assert.deepEqual(await getPlan(), committed)
+
+  const rulesPath = planPath + '/date-rules'
+  const payload = (plan, rules) => ({ recordRevision: plan.recordRevision, revision: plan.settings.revision, rules })
+  const cycle = {
+    sourceRowId: nodeKey('publish'), sourceDate: 'finish', targetRowId: nodeKey('prepare'), targetDate: 'start', offsetWorkdays: 0,
+  }
+  const rejectedCycle = await api('PUT', rulesPath, payload(committed, [cycle]), { status: 409 })
+  assert.equal(rejectedCycle.code, 'record_plan_schedule_cycle')
+  await api('PUT', rulesPath, payload(committed, []), { role: 'viewer', status: 403 })
+  const concealed = await api('GET', concealedPlanPath)
+  const rejectedHidden = await api('PUT', concealedPlanPath + '/date-rules', payload(concealed, []), { ...member, status: 403 })
+  assert.equal(rejectedHidden.code, 'record_plan_settings_admin_required')
+
+  await api('PUT', rulesPath, payload(committed, [{
+    sourceRowId: nodeKey('prepare'), sourceDate: 'start', targetRowId: buildKey, targetDate: 'start', offsetWorkdays: 3,
+  }]))
+  const overridden = await getPlan()
+  assert.notEqual(overridden.settings.revision, committed.settings.revision)
+  assert.equal(overridden.dateRulesOverridden, true)
+  assert.deepEqual(overridden.dateRules, [{
+    sourceRowId: nodeKey('prepare'), sourceDate: 'start', targetRowId: buildKey, targetDate: 'start', offsetWorkdays: 3,
+  }])
+  assert.deepEqual(overridden.rows, committed.rows)
+  const oldHash = await api('POST', applyPath, { ...input, previewHash: unchanged.previewHash }, { status: 409 })
+  assert.equal(oldHash.code, 'stale_record_plan_schedule_preview')
+  const overriddenPreview = await api('POST', previewPath, input)
+  assert.equal(overriddenPreview.items.find(({ rowId }) => rowId === buildKey).schedule.startDate, '2026-12-09')
+  assert.equal(overriddenPreview.items.find(({ rowId }) => rowId === nodeKey('audit')).schedule.startDate, '2026-12-05')
+  const preserved = await api('PUT', planPath, {
+    recordRevision: overridden.recordRevision, revision: overridden.settings.revision,
+    nodeSchedules: overridden.settings.nodeSchedules, milestones: [],
+  })
+  const afterPlanEdit = await getPlan()
+  assert.equal(afterPlanEdit.settings.revision, preserved.revision)
+  assert.deepEqual(afterPlanEdit.dateRules, overridden.dateRules)
+  const cleared = await api('PUT', rulesPath, payload(afterPlanEdit, []))
+  const withoutRules = await getPlan()
+  assert.equal(withoutRules.settings.revision, cleared.revision)
+  assert.equal(withoutRules.dateRulesOverridden, true)
+  assert.equal(withoutRules.dateRules, undefined)
+  assert.equal((await api('PUT', rulesPath, payload(withoutRules, []))).revision, cleared.revision)
+  await api('PUT', rulesPath, payload(withoutRules, null))
+  const inherited = await getPlan()
+  assert.equal(inherited.dateRulesOverridden, undefined)
+  assert.deepEqual(inherited.dateRules, initial.dateRules)
+  await verifyActivityScheduleChange({ api, planPath, getPlan, root, build, review, initial: inherited })
+  await verifyScheduleKeepAndUndo({ api, member, projectPath, planPath, getPlan, recordPath, root, review })
+
+  const standalone = await api('POST', projectPath + '/records', { typeId: 'task', title: '单项倒排验收' }, member)
+  const backward = await startSchedule(api, recordPath(standalone.id) + '/plan', {
+    anchorDate: '2026-12-07', direction: 'backward',
+  })
+  await backward.apply()
+  const scheduledTask = await api('GET', recordPath(standalone.id), undefined, member)
+  assert.notEqual(scheduledTask.revision, standalone.revision)
+  assert.deepEqual(scheduledTask.schedule, { startDate: '2026-12-05', dueDate: '2026-12-05' })
+}
+
+async function verifyActivityScheduleChange({ api, planPath, getPlan, root, build, review, initial }) {
+  const nodeKey = (id) => 'node:' + root.id + ':' + id
+  const auditKey = nodeKey('audit')
+  const publishKey = nodeKey('publish')
+  const prepareKey = nodeKey('prepare')
+  const reviewKey = 'record:' + review.id
+  const buildKey = 'record:' + build.id
+  const rows = (plan) => new Map(plan.rows.map((row) => [row.id, row]))
+  const previewPath = planPath + '/schedule:preview'
+  const applyPath = planPath + '/schedule:apply'
+  const getPreview = (input, status = 200) => api('POST', previewPath, input, { status })
+  const forward = { direction: 'forward', change: { rowId: auditKey, date: '2026-12-09' } }
+  const noChangeInput = { direction: 'forward', change: { rowId: auditKey, date: '2026-12-08' } }
+  const noChange = await getPreview(noChangeInput)
+  assert.deepEqual(noChange.items.map(({ rowId, changed }) => [rowId, changed]), [[auditKey, false]])
+  assert.equal((await api('POST', applyPath, { ...noChangeInput, previewHash: noChange.previewHash })).changedCount, 0)
+  const cannotMove = await getPreview({
+    direction: 'forward', change: { rowId: reviewKey, date: '2026-12-10' },
+  }, 409)
+  assert.equal(cannotMove.code, 'record_plan_schedule_change_conflict')
+  const nonworking = await getPreview({ direction: 'forward', change: { rowId: auditKey, date: '2026-12-07' } }, 400)
+  assert.equal(nonworking.code, 'record_plan_schedule_change_nonworking_date')
+
+  const proposed = await getPreview(forward)
+  assert.deepEqual(new Set(proposed.items.map(({ rowId }) => rowId)), new Set([auditKey, publishKey, reviewKey]))
+  const source = proposed.items.find(({ rowId }) => rowId === auditKey)
+  assert.equal(source.reason, 'requested')
+  assert.deepEqual(source.schedule, { startDate: '2026-12-09', dueDate: '2026-12-11' })
+  const affected = proposed.items.find(({ rowId }) => rowId === publishKey)
+  assert.equal(affected.reason, 'dependency')
+  assert.deepEqual(affected.relatedRowIds, [auditKey])
+  assert.deepEqual(affected.schedule, { startDate: '2026-12-14', dueDate: '2026-12-14' })
+  assert.ok(!proposed.items.some(item => item.rowId === buildKey))
+  assert.deepEqual(await getPlan(), initial)
+  await api('POST', applyPath, { ...forward, previewHash: proposed.previewHash })
+  const moved = await getPlan()
+  assert.notEqual(moved.settings.revision, initial.settings.revision)
+  assert.deepEqual(rows(moved).get(buildKey), rows(initial).get(buildKey))
+  assert.deepEqual(rows(moved).get(prepareKey), rows(initial).get(prepareKey))
+  assert.equal(rows(moved).get(reviewKey).schedule.dueDate, '2026-12-14')
+  const stale = await api('POST', applyPath, { ...forward, previewHash: proposed.previewHash }, { status: 409 })
+  assert.equal(stale.code, 'stale_record_plan_schedule_preview')
+
+  const backward = { direction: 'backward', change: { rowId: reviewKey, date: '2026-12-11' } }
+  const reversed = await getPreview(backward)
+  assert.deepEqual(new Set(reversed.items.map(({ rowId }) => rowId)), new Set([prepareKey, auditKey, publishKey, reviewKey]))
+  assert.deepEqual(reversed.items.find(({ rowId }) => rowId === auditKey).schedule, rows(initial).get(auditKey).schedule)
+  const applied = await api('POST', applyPath, { ...backward, previewHash: reversed.previewHash })
+  assert.equal(applied.changedCount, 3)
+  const restored = await getPlan()
+  assert.deepEqual(rows(restored).get(buildKey), rows(initial).get(buildKey))
+  assert.deepEqual(rows(restored).get(reviewKey).schedule, rows(initial).get(reviewKey).schedule)
+}
+
+async function verifyScheduleKeepAndUndo({ api, member, projectPath, planPath, getPlan, recordPath, root, review }) {
+  const nodeKey = (id) => 'node:' + root.id + ':' + id
+  const reviewKey = 'record:' + review.id
+  const auditKey = nodeKey('audit')
+  const publishKey = nodeKey('publish')
+  const rows = (plan) => new Map(plan.rows.map((row) => [row.id, row]))
+  const previewPath = planPath + '/schedule:preview'
+  const applyPath = planPath + '/schedule:apply'
+  const current = await getPlan()
+  await api('PATCH', recordPath(review.id), {
+    revision: rows(current).get(reviewKey).recordRevision,
+    schedule: { startDate: '2026-12-15', dueDate: '2026-12-15' },
+  })
+  const initial = await getPlan()
+  const change = { rowId: auditKey, date: '2026-12-09' }
+  const proposal = { direction: 'forward', change }
+  const keptProposal = { direction: 'forward', change: { ...change, keepRowIds: [reviewKey] } }
+  const conflict = await api('POST', previewPath, {
+    direction: 'forward', change: { ...change, keepRowIds: [publishKey] },
+  }, { status: 409 })
+  assert.equal(conflict.code, 'record_plan_schedule_change_keep_conflict')
+  const beforeKeep = await api('POST', previewPath, proposal)
+  const kept = await api('POST', previewPath, keptProposal)
+  const preserved = kept.items.find(({ rowId }) => rowId === reviewKey)
+  assert.ok(preserved.fixed)
+  assert.equal(preserved.changed, false)
+  assert.deepEqual(preserved.schedule, rows(initial).get(reviewKey).schedule)
+  const wrongHash = await api('POST', applyPath, { ...keptProposal, previewHash: beforeKeep.previewHash }, { status: 409 })
+  assert.equal(wrongHash.code, 'stale_record_plan_schedule_preview')
+  assert.deepEqual(await getPlan(), initial)
+  assert.deepEqual(await api('POST', previewPath, keptProposal), kept)
+  assert.deepEqual(await getPlan(), initial)
+  const receipt = await api('POST', applyPath, { ...keptProposal, previewHash: kept.previewHash })
+  const applied = await getPlan()
+  assert.equal(rows(applied).get(publishKey).schedule.startDate, '2026-12-14')
+  assert.deepEqual(rows(applied).get(reviewKey), rows(initial).get(reviewKey))
+  const restored = await api('POST', planPath + '/schedule:undo', { applicationId: receipt.applicationId })
+  assert.equal(restored.planRevision, receipt.planRevision + 1)
+  const undone = await getPlan()
+  assert.notEqual(undone.settings.revision, applied.settings.revision)
+  assert.deepEqual(undone.settings.nodeSchedules, initial.settings.nodeSchedules)
+  assert.deepEqual(undone.rows, initial.rows)
+
+  const locked = await api('POST', projectPath + '/records', {
+    ownerId: root.id, title: '只读交付确认', typeId: 'locked-task',
+    schedule: { startDate: '2026-12-16', dueDate: '2026-12-16' },
+  })
+  const lockedKey = 'record:' + locked.id
+  await api('PATCH', planPath + '/activity-dependencies', {
+    targetId: lockedKey, revision: await activityRevision(api, recordPath(root.id), lockedKey),
+    set: [{ predecessorId: publishKey, kind: 'finish_to_finish' }],
+  })
+  const lockedPlan = await getPlan()
+  const projected = await api('GET', planPath, undefined, member)
+  assert.ok(!rows(projected).get(lockedKey).canEditTaskDependencies)
+  const forbidden = await api('POST', previewPath, proposal, { ...member, status: 403 })
+  assert.equal(forbidden.code, 'record_plan_schedule_authority_required')
+  const fixed = await api('POST', previewPath, {
+    direction: 'forward', change: { ...change, keepRowIds: [lockedKey] },
+  })
+  assert.equal(fixed.items.find(item => item.rowId === lockedKey).fixed, true)
+  assert.deepEqual(await getPlan(), lockedPlan)
+}
+
+async function verifyDirectScheduleDraft({ api, actors, projectPath, recordPath }) {
+  const member = { role: 'memberA' }
+  const root = await api('POST', projectPath + '/records', {
+    title: '普通表单联动排期', typeId: 'delivery', roleAssignments: { publisher: [actors.memberA] },
+  })
+  const task = await api('POST', projectPath + '/records', {
+    ownerId: root.id, typeId: 'task', title: '普通表单实施',
+    schedule: { startDate: '2026-12-11', dueDate: '2026-12-11', estimateMinutes: 25 },
+  }, member)
+  const next = await api('POST', projectPath + '/records', {
+    ownerId: root.id, typeId: 'task', title: '普通表单后续',
+    schedule: { startDate: '2026-12-14', dueDate: '2026-12-14' },
+  }, member)
+  const planPath = recordPath(root.id) + '/plan'
+  const getPlan = () => api('GET', planPath)
+  const nodeKey = (id) => 'node:' + root.id + ':' + id
+  const taskKey = (record) => 'record:' + record.id
+  const rowFor = (plan, id) => plan.rows.find((row) => row.id === id)
+  const previewPath = planPath + '/schedule:preview'
+  const edits = (rowId, schedule, expectedRecordRevision, expectedPlanRevision) => ({
+    direction: 'forward', change: { rowId, schedule, expectedRecordRevision, expectedPlanRevision },
+  })
+  await api('PUT', planPath, {
+    ...await planVersion(api, planPath), milestones: [],
+    nodeSchedules: [
+      { nodeId: 'prepare', schedule: { startDate: '2026-12-04', dueDate: '2026-12-04' } },
+      { nodeId: 'audit', schedule: { startDate: '2026-12-08', dueDate: '2026-12-10' } },
+      { nodeId: 'publish', schedule: { startDate: '2026-12-11', dueDate: '2026-12-11' } },
+    ],
+  })
+  await api('PATCH', planPath + '/activity-dependencies', {
+    targetId: taskKey(task), revision: await activityRevision(api, recordPath(root.id), taskKey(task)),
+    set: [{ predecessorId: nodeKey('audit'), kind: 'finish_to_start' }],
+  })
+  await api('PATCH', planPath + '/task-dependencies/' + next.id, {
+    revision: await activityRevision(api, recordPath(root.id), taskKey(next)), set: [{ predecessorId: task.id, kind: 'finish_to_start' }],
+  })
+  const initial = await getPlan()
+  // Exact edits use numeric snapshot revisions, distinct from the opaque plan and task edit tokens.
+  const snapshot = await api('POST', previewPath, { direction: 'forward', anchorDate: '2026-12-04' })
+  const nodeChange = edits(nodeKey('audit'), {
+    startDate: '2026-12-09', dueDate: '2026-12-14', estimateMinutes: 45,
+  }, snapshot.recordRevision, snapshot.planRevision)
+  const withMilestone = await api('POST', previewPath, {
+    ...nodeChange, milestones: [{ id: 'extra', title: '附加里程碑', date: '2026-12-19' }],
+  }, { status: 400 })
+  assert.equal(withMilestone.code, 'invalid_json')
+  const nodePreview = await startSchedule(api, planPath, nodeChange)
+  assert.deepEqual(await getPlan(), initial)
+  await nodePreview.apply()
+  const nodeApplied = await getPlan()
+  assert.deepEqual(rowFor(nodeApplied, nodeKey('audit')).schedule, {
+    startDate: '2026-12-09', dueDate: '2026-12-14', estimateMinutes: 45,
+  })
+  assert.equal(rowFor(nodeApplied, taskKey(task)).schedule.startDate, '2026-12-15')
+  assert.equal(rowFor(nodeApplied, taskKey(next)).schedule.startDate, '2026-12-16')
+
+  // The task was created at 1, attached to the audit node by a dependency at 2,
+  // then rescheduled when the node moved at 3.
+  const oldTaskRevision = 3
+  const exact = { startDate: '2026-12-16', dueDate: '2026-12-17', estimateMinutes: 0 }
+  const taskChange = edits(taskKey(task), exact, oldTaskRevision)
+  const withTitle = await api('POST', previewPath, { ...taskChange, title: task.title + ' 草稿' }, { status: 400 })
+  assert.equal(withTitle.code, 'invalid_json')
+  const taskPreview = await startSchedule(api, planPath, taskChange)
+  assert.deepEqual(await getPlan(), nodeApplied)
+  const undo = await taskPreview.apply()
+  const taskApplied = await getPlan()
+  assert.deepEqual(rowFor(taskApplied, taskKey(task)).schedule, {
+    startDate: '2026-12-16', dueDate: '2026-12-17', estimateMinutes: 0,
+  })
+  assert.equal(rowFor(taskApplied, taskKey(next)).schedule.startDate, '2026-12-18')
+  const stale = await api('POST', planPath + '/schedule:preview', {
+    direction: 'forward',
+    change: {
+      rowId: taskKey(task), expectedRecordRevision: oldTaskRevision,
+      schedule: { startDate: '2026-12-17', dueDate: '2026-12-17' },
+    },
+  }, { status: 409 })
+  assert.equal(stale.code, 'stale_record_plan_schedule_draft')
+  assert.deepEqual(await getPlan(), taskApplied)
+  await undo()
+  const undone = await getPlan()
+  for (const record of [task, next]) {
+    assert.deepEqual(rowFor(undone, taskKey(record)).schedule, rowFor(nodeApplied, taskKey(record)).schedule)
+  }
+  assert.deepEqual(await getPlan(), undone)
+
+  // Applying and undoing the task edit each advance the numeric snapshot once.
+  const dateChange = edits(taskKey(task), { startDate: '2026-12-16', dueDate: '2026-12-17' }, oldTaskRevision + 2)
+  const preview = () => api('POST', previewPath, dateChange)
+  const beforeUnlink = await preview()
+  assert.equal(beforeUnlink.items.find(({ rowId }) => rowId === taskKey(next)).schedule.startDate, '2026-12-18')
+  const nextRevision = rowFor(undone, taskKey(next)).activityRevision
+  const setLink = (scheduleLinked, revision) => api('PATCH', planPath + '/task-dependencies/' + next.id, {
+    revision, set: [{ predecessorId: task.id, kind: 'finish_to_start', scheduleLinked }],
+  })
+  const unlinked = await setLink(false, nextRevision)
+  assert.notEqual(unlinked.revision, nextRevision)
+  const expired = await api('POST', planPath + '/schedule:apply', {
+    ...dateChange, previewHash: beforeUnlink.previewHash,
+  }, { status: 409 })
+  assert.equal(expired.code, 'stale_record_plan_schedule_preview')
+  assert.deepEqual((await preview()).items.map(({ rowId }) => rowId), [taskKey(task)])
+  assert.equal(await setLink(false, unlinked.revision).then(({ revision }) => revision), unlinked.revision)
+  await setLink(true, unlinked.revision)
+  assert.equal((await preview()).items.find(({ rowId }) => rowId === taskKey(next)).schedule.startDate, '2026-12-18')
 }
 
 async function verifyTaskTemplate(api, actors, projectPath, recordPath) {
@@ -581,11 +1150,12 @@ async function verifyTaskTemplate(api, actors, projectPath, recordPath) {
   assert.equal((await getPlan(mismatch)).rows.some(({ kind }) => kind === 'task'), false)
 
   const alreadyStarted = await create('已启动后再套任务模板', { taskTemplate: { skip: true } })
+  const original = await getRecord(alreadyStarted.id)
   assert.equal(node(await getFlow(alreadyStarted), 'prepare').state, 'active')
   assert.equal((await apply(alreadyStarted, 403, 'memberA')).code, 'record_plan_topology_admin_required')
   assert.equal((await apply(alreadyStarted, 409)).code, 'plan_activity_dependency_predecessor_incomplete')
   const rejectedPlan = await getPlan(alreadyStarted)
-  assert.equal(rejectedPlan.recordRevision, (await getRecord(alreadyStarted.id)).revision)
+  assert.equal(rejectedPlan.recordRevision, original.revision)
   assert.equal(rejectedPlan.rows.some(({ kind }) => kind === 'task'), false)
 
   const gated = await create('工序完成才启动的交付')
@@ -623,11 +1193,13 @@ async function verifyTaskTemplate(api, actors, projectPath, recordPath) {
   const woke = await eventually(() => getFlow(gated), flow => node(flow, 'prepare').state === 'active', 'task gate opening')
   assert.equal(node(woke, 'prepare').attempt, 1)
   assert.equal(node(woke, 'prepare').state, 'active')
+  assert.equal(node(woke, 'prepare').attempt, node(waiting, 'prepare').attempt + 1)
   assert.equal((await activationEvents()).length, 1)
   assert.equal((await move(test, 'in_progress', 409)).code, 'plan_activity_predecessors_incomplete_for_start')
   await act(gated, 'prepare')
   const reviewed = await act(gated, 'audit')
   assert.equal(node(reviewed, 'publish').state, 'active')
+  await assertBlockedConfirmation(api, projectPath, recordPath(gated.id), 'publish', actors)
   await move(await move(test, 'in_progress'), 'done')
   assert.equal((await act(gated, 'publish')).status, 'done')
 }

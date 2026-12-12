@@ -103,6 +103,7 @@ async function run({ suffix, actors, api }) {
     crossSpaceFieldValues: { ...draftLinks(east), [iterationField.id]: [endpointValue(target, eastIteration)] },
   }, { role: 'memberA' })
   const sourceRecordPath = recordPath(source, record)
+  assert.equal((await api('GET', sourceRecordPath, undefined, { role: 'memberA' })).title, '按路线图规划迭代')
   const storedEdges = () => api('GET', sourceRecordPath + '/cross-space-links', undefined, { role: 'memberA' })
   assert.deepEqual((await storedEdges()).items.map(({ record }) => record.id).sort(), [east.id, eastIteration.id].sort())
 
