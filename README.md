@@ -4,6 +4,8 @@ Cross-repository infrastructure, local/production Docker Compose topology, obser
 
 ## Layout
 
+See the [development guidelines](AGENTS.md) for repository boundaries, infrastructure references and acceptance checks.
+
 - `compose.yaml` — Multi-service local development stack (PostgreSQL 17, Kafka, observability, optional API server)
 - `deploy/` — Dockerfiles, PostgreSQL runtime role provisioning (`deploy/postgres/provision-runtime.sql`), and OpenTelemetry collector configs (`deploy/observability/`)
 - [`media/`](media/README.md) — Dedicated Linux media node, mTLS launcher, gVisor installation and isolation tests

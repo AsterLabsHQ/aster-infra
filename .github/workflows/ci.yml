@@ -46,6 +46,7 @@ jobs:
         shell: pwsh
         run: |
           $files = @(Get-ChildItem -Path docs -Recurse -Filter '*.md')
+          $files += Get-Item -LiteralPath 'AGENTS.md'
           $bad1 = @(Select-String -Path $files -Encoding UTF8 -Pattern '\]\((\.\./)+\.(?!github/)[a-zA-Z0-9_-][^)]*\)' -AllMatches)
           $bad2 = @(Select-String -Path $files -Encoding UTF8 -Pattern '\]\((\.\./)+backend-(authz|arch|search|perf|import|eng|plan)/[^)]+\)' -AllMatches)
           if ($bad1.Count -gt 0 -or $bad2.Count -gt 0) {
