@@ -73,9 +73,11 @@ async function run({ api, actors, suffix }) {
     ] })
 
     const before = await getPlan()
-    // The exact-interval operation takes a numeric revision of this newly created task.
+    const row = (plan, rowId) => plan.rows.find(({ id }) => id === rowId)
+    const expectedScheduleRevision = row(before, taskRow(child)).scheduleRevision
+    assert.match(expectedScheduleRevision, /^[a-f0-9]{64}$/)
     const options = keepRowIds => ({ direction: 'forward', change: {
-      rowId: taskRow(child), expectedRecordRevision: 1, keepRowIds,
+      rowId: taskRow(child), expectedScheduleRevision, keepRowIds,
       schedule: { ...range('2027-01-13', '2027-01-15'), estimateMinutes: 0 },
     } })
     const initial = await startSchedule(api, planPath, options([]))
@@ -93,12 +95,16 @@ async function run({ api, actors, suffix }) {
     assert.equal(preview.item(taskRow(sibling)).fixed, true)
     const undo = await preview.apply()
     const committed = await getPlan()
-    const row = (plan, rowId) => plan.rows.find(({ id }) => id === rowId)
     assert.deepEqual(row(committed, taskRow(child)).schedule, { ...range('2027-01-13', '2027-01-15'), estimateMinutes: 0 })
     assert.deepEqual(row(committed, nodeRow('build')).schedule, { ...range('2027-01-11', '2027-01-15'), estimateMinutes: 90 })
     assert.deepEqual(row(committed, taskRow(downstream)).schedule, range('2027-01-19'))
     for (const id of [taskRow(sibling), taskRow(unrelated), nodeRow('prepare')]) {
-      assert.deepEqual(row(committed, id), row(before, id))
+      const previous = row(before, id)
+      const current = row(committed, id)
+      assert.match(previous.scheduleRevision, /^[a-f0-9]{64}$/)
+      assert.match(current.scheduleRevision, /^[a-f0-9]{64}$/)
+      assert.notEqual(current.scheduleRevision, previous.scheduleRevision)
+      assert.deepEqual(current, { ...previous, scheduleRevision: current.scheduleRevision })
     }
 
     await undo()

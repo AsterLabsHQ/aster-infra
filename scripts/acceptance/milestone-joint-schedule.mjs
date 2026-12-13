@@ -81,7 +81,16 @@ async function run({ api, actors, suffix }) {
     assert.deepEqual(rowOf(after, nodeRow('prepare')).schedule, { startDate: '2027-01-12', dueDate: '2027-01-13' })
     assert.deepEqual(rowOf(after, nodeRow('announce')).schedule, { startDate: '2027-01-19', dueDate: '2027-01-19' })
     assert.deepEqual(rowOf(after, taskRow(bound.id)).schedule, { startDate: '2027-01-13', dueDate: '2027-01-15', estimateMinutes: 45 })
-    assert.deepEqual(rowOf(after, taskRow(independent.id)), rowOf(before, taskRow(independent.id)))
+    const original = rowOf(before, taskRow(independent.id))
+    assert.match(original.scheduleRevision, /^[a-f0-9]{64}$/)
+    const checkIndependentTask = snapshot => {
+      const current = rowOf(snapshot, taskRow(independent.id))
+      assert.match(current.scheduleRevision, /^[a-f0-9]{64}$/)
+      assert.notEqual(current.scheduleRevision, original.scheduleRevision)
+      assert.deepEqual(current, { ...original, scheduleRevision: current.scheduleRevision })
+      return current.scheduleRevision
+    }
+    const appliedRevision = checkIndependentTask(after)
     assert.deepEqual(after.settings.milestones, markers)
 
     await undo()
@@ -89,7 +98,7 @@ async function run({ api, actors, suffix }) {
     assert.deepEqual(restored.settings.nodeSchedules, before.settings.nodeSchedules)
     assert.deepEqual(restored.settings.milestones, before.settings.milestones)
     assert.deepEqual(rowOf(restored, taskRow(bound.id)).schedule, rowOf(before, taskRow(bound.id)).schedule)
-    assert.deepEqual(rowOf(restored, taskRow(independent.id)), rowOf(before, taskRow(independent.id)))
+    assert.notEqual(checkIndependentTask(restored), appliedRevision)
     console.log('milestone joint schedule: workday exceptions, owned task, both segments, isolated activity, apply and undo')
   }
 }
