@@ -1,7 +1,0 @@
-*
-!all/
-!all/*.sh
-!discovery/
-!discovery/prepare.sh
-!postgres/
-!postgres/provision-runtime.sql

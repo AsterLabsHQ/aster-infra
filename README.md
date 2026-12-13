@@ -24,11 +24,12 @@ aster/
 
 ### Split services with discovery
 
-From this directory with the matching server checkout, start the [complete backend](compose.all.yaml)
-using `docker compose -f compose.all.yaml up -d --build`. Both gateways, five services,
-six workers, PostgreSQL, Nacos, Kafka and private S3 storage start with container-managed
-credentials. Follow the [login and restart instructions](docs/discovery.md#完整后端一键启动).
-Run `bash deploy/all/check.sh` for offline validation.
+The complete local stack now lives in **aster-server**. Run
+`docker compose up -d --build` from its root, then `docker compose ps -a`.
+Use its `docs/compose.md` for login, optional media and volume retention.
+The [compatibility entry point](compose.all.yaml) needs the matching server
+checkout next to this repository and Compose with `include` support. See the
+[migration notes](docs/discovery.md#完整后端一键启动) before switching.
 
 For the smaller stack with only the workflow worker, use `bash deploy/discovery/local.sh init`
 for a separate local stack. See the [discovery guide](docs/discovery.md) for

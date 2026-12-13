@@ -4,61 +4,11 @@
 
 ## 完整后端一键启动
 
-在同一目录检出支持 Discovery 的 `aster-server` 和本仓，保持 `../aster-server/deploy/docker/backend.Dockerfile` 可用。以下命令均在 `aster-infra` 根目录执行。使用支持健康和一次性任务依赖的 Docker Compose v2 与 BuildKit，首次构建需要访问镜像仓库和 Go 模块代理。构建器会并行编译多个 Go 入口，请预留充足的内存和磁盘空间。确保回环端口 18080、18081、19000 空闲，内网段 `172.28.145.0/24` 可用。不要同时运行下文的精简拓扑。无需本机 Go、预制镜像、手配 IP、创建环境文件或预先执行初始化脚本。
+完整后端由 `aster-server` 的 `compose.yaml` 维护。单独检出服务仓即可启动。在其根目录执行 `docker compose up -d --build` 和 `docker compose ps -a`。首次登录、网关探测、证书续期与媒体配置见服务仓 `docs/compose.md`。
 
-```bash
-docker compose -f compose.all.yaml up -d --build
-docker compose -f compose.all.yaml ps -a
-curl -fsS http://localhost:18080/healthz
-curl -fsS -H 'Host: localhost:18080' http://localhost:18081/healthz
-```
+旧入口 [compose.all.yaml](../compose.all.yaml) 通过 Compose 的 `include` 加载同级服务仓的配置，要求支持该语法的 Compose 和配套版本的服务仓。迁移时先用原入口 `docker compose -f compose.all.yaml down` 保留卷，再切换到服务仓启动。两处管理同一个 `aster-all` 项目，保持原容器引擎、项目名和整组卷。启用媒体时停机也加 `--profile media`，请使用绝对路径指定客户端证书目录。不要同时启动精简环境，两个网关端口相同。
 
-[单文件 Compose](../compose.all.yaml) 使用独立项目 `aster-all`。五个初始化任务 `credentials`、`migrate`、`provision`、`tenant`、`kafka-init` 正常退出码均为 0。等两网关健康后再登录。下表列出默认的 17 个常驻容器。
-
-| 服务 | 用途 |
-| --- | --- |
-| business-gateway、openapi-gateway | 成员和应用入口，分别为 18080 与 18081，使用同一组织 Host `localhost:18080` |
-| identity、project、workitem、planning、insights | 领域 HTTP、双向 TLS 身份 RPC 和动态发现，与下文的服务边界一致 |
-| postgres、nacos、kafka、minio | PostgreSQL 17、注册中心、Kafka 4.1.1 单节点三分区主题 `aster-events`、私有 S3 桶 `aster-files` |
-| workflow-jobs、automation、deliver-events | 工作流、自动化、Webhook 和通知投递 |
-| file-jobs、relay-events、project-events | 上传与回收、事件中继、Kafka 投影 |
-
-仅两个网关与 S3 签名请求端口发布到回环。对象服务采用 pgsty 的 MinIO 兼容发行版，关闭管理界面。对象桶沿用应用生成的待确认标签回收规则，未完成的分片由 MinIO 的 48 小时超时策略清理。应用在内网访问 `http://minio:9000`，宿主浏览器和工具直接使用签名 URL 中的 `http://127.0.0.1:19000`。不启动旧单体、前端、可观测性采集器或外部通知接收端。
-
-### 首次登录
-
-以下 Bash 命令需要 curl 与 jq。一次性链接有效期 72 小时，保存在专用卷的 `/seed/owner.txt`。在私有终端直接读入变量，为本机组织管理员 `local-admin` 设置 10 至 256 个字符的密码，并用服务端签发的 Cookie 请求项目列表。命令不输出链接或口令。下次直接使用相同账号和密码向业务网关 `POST /open/v1/auth/session`，JSON 字段为 `login` 和 `password`。
-
-```bash
-(
-  set -euo pipefail
-  umask 077
-  cookies=$(mktemp)
-  trap 'rm "$cookies"' EXIT
-  token=$(docker compose -f compose.all.yaml run --rm --no-deps -T --entrypoint cat tenant /seed/owner.txt </dev/null |
-    sed -n 's/.*#password-setup=//p')
-  read -rs -p '设置 local-admin 密码 ' password
-  printf '\n'
-  printf '%s\n%s\n' "$token" "$password" | jq -Rn '{token:input,password:input}' |
-    curl -fsS -o /dev/null -c "$cookies" -H 'Content-Type: application/json' \
-      --data-binary @- http://localhost:18080/open/v1/auth/password-setup:complete
-  curl -fsS -b "$cookies" http://localhost:18080/open/v1/projects
-)
-```
-
-### 持久化和可选媒体
-
-命名卷分别保存数据库、注册信息、对象、事件、随机密钥与内部证书。重复运行启动命令可重试失败的初始化，`docker compose -f compose.all.yaml down` 保留卷。只在明确丢弃整套本机数据时使用 `down -v`。不要单独重置密钥卷、改变已初始化的网段或把凭据交给不受信任的容器。服务镜像以非 root 用户读取对应的只读凭据。开发证书有效期 14 天。到期后先执行 `docker compose -f compose.all.yaml down`，再运行启动命令，让初始化任务更换内部证书并让服务重新加载。原账号、口令与业务数据均保留。
-
-媒体预览需要按[专用媒体节点说明](../media/README.md)在独立 Linux 主机部署 gVisor 启动器，配置沙箱镜像、资源限制、可信网络和 TLS 1.3 双向认证。准备启动器的 HTTPS 源地址和独立证书目录，目录含 `ca.pem`、`client.pem`、`client.key` 且容器 uid 10001 可读。客户端证书的 DNS SAN 须匹配启动器配置。下列示例的主机名和目录需替换为真实部署值。
-
-```bash
-export ONES_MEDIA_LAUNCHER_URL=https://media.example.invalid:9443
-export ASTER_MEDIA_CERT_DIR=/etc/aster/media-client
-docker compose -f compose.all.yaml --profile media up -d --build
-```
-
-此配置只添加 `media-jobs` 协调进程，不会在 Compose 宿主安装特权运行时。没有专用节点时保留默认配置，原件上传和下载可用。
+本仓默认的 `docker compose up -d` 继续只启动开发数据库。使用 `bash deploy/all/check.sh` 对比两个完整后端入口，使用 `bash deploy/discovery/check.sh` 单独验证精简配置。
 
 ## 精简环境
 

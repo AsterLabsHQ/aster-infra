@@ -35,7 +35,9 @@ jobs:
       - name: Validate private discovery topology and scripts
         run: |
           bash deploy/discovery/check.sh
-          bash deploy/all/check.sh
+          bash -n deploy/all/check.sh
+          # aster-server CI owns the full stack. This checkout defaults to PostgreSQL.
+          test "$(docker compose config --services)" = postgres
 
       - name: Check syntax of acceptance .mjs scripts
         run: |
