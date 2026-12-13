@@ -24,7 +24,13 @@ aster/
 
 ### Split services with discovery
 
-With the matching split-service server checkout, use `bash deploy/discovery/local.sh init`
+From this directory with the matching server checkout, start the [complete backend](compose.all.yaml)
+using `docker compose -f compose.all.yaml up -d --build`. Both gateways, five services,
+six workers, PostgreSQL, Nacos, Kafka and private S3 storage start with container-managed
+credentials. Follow the [login and restart instructions](docs/discovery.md#完整后端一键启动).
+Run `bash deploy/all/check.sh` for offline validation.
+
+For the smaller stack with only the workflow worker, use `bash deploy/discovery/local.sh init`
 for a separate local stack. See the [discovery guide](docs/discovery.md) for
 private networking, generated credentials, startup, scaling and fault tests.
 Run `bash deploy/discovery/check.sh` to validate the topology offline.
