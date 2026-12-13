@@ -65,7 +65,7 @@ jobs:
   api-acceptance:
     uses: ./.github/workflows/api-acceptance.yml
     with:
-      server_ref: a4be7bacbb13cebec5d5acddacaf32435992ce8d
+      server_ref: fe52ce40c4855af849dd2660a741163b024d9796
 
   media:
     name: Verify media isolation on gVisor
