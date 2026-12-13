@@ -13,6 +13,7 @@
 | 范围 | 维护入口 | 变更时核对 |
 | --- | --- | --- |
 | 启动与构建 | [Compose](compose.yaml) · [本地运行说明](README.md) | 默认 PostgreSQL 17，按需启用 `fullstack`、`event-bus`、`observability`。核对构建上下文与后端入口 |
+| 服务发现 | [私有网络与进程](compose.discovery.yaml) · [启动和凭据](docs/discovery.md) · [验收](scripts/acceptance/discovery.sh) | 运行 `bash deploy/discovery/check.sh`，跨仓改动另跑真实注册、鉴权及故障恢复演练 |
 | 数据库 | [运行角色授权](deploy/postgres/provision-runtime.sql) · [结构审计](scripts/audit-postgres-schema.sql) | 迁移与运行角色分离，和后端基线、权限测试保持一致 |
 | 可观测性 | [Collector 配置](deploy/observability/collector.yaml) · [日志验收](scripts/acceptance/collector-logs.ps1) | 保留 Kratos 结构化日志、请求和链路标识，避免输出凭据或完整连接串 |
 | 异步投递与恢复 | [事件中继](scripts/acceptance/event-relay.ps1) · [恢复演练](scripts/acceptance/recovery.ps1) · [Webhook](scripts/acceptance/webhook.ps1) | 核对重放幂等、租约、消费水位及恢复后的隔离性 |

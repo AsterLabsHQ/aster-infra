@@ -32,6 +32,9 @@ jobs:
           docker compose -f compose.yaml --profile observability config -q
           docker compose -f compose.yaml --profile fullstack --profile event-bus --profile observability config -q
 
+      - name: Validate private discovery topology and scripts
+        run: bash deploy/discovery/check.sh
+
       - name: Check syntax of acceptance .mjs scripts
         run: |
           set -euo pipefail

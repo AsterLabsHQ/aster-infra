@@ -22,6 +22,14 @@ aster/
 └── aster-infra/    # https://github.com/AsterLabsHQ/aster-infra
 ```
 
+### Split services with discovery
+
+With the matching split-service server checkout, use `bash deploy/discovery/local.sh init`
+for a separate local stack. See the [discovery guide](docs/discovery.md) for
+private networking, generated credentials, startup, scaling and fault tests.
+Run `bash deploy/discovery/check.sh` to validate the topology offline.
+The default Compose stack and the pinned API acceptance server are unchanged.
+
 ### Local API acceptance
 
 Use PowerShell 7, Docker Compose, Node.js 22.12 or later and the Go toolchain
