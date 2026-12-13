@@ -1,0 +1,196 @@
+# Use with compose.yaml and the generated discovery.env. Keep discovery opt-in
+# so default development and the pinned monolith keep their original topology.
+x-build: &build
+  context: ../aster-server
+  dockerfile: deploy/docker/backend.Dockerfile
+
+x-discovery: &discovery
+  ONES_DISCOVERY_MODE: dynamic
+  ONES_DISCOVERY_ADDR: nacos:8848
+  ONES_DISCOVERY_NAMESPACE: ${ONES_DISCOVERY_NAMESPACE:?run deploy/discovery/prepare.sh}
+  ONES_DISCOVERY_GROUP: ${ONES_DISCOVERY_GROUP:?missing group}
+  ONES_DISCOVERY_CLUSTER: ${ONES_DISCOVERY_CLUSTER:?missing cluster}
+  ONES_DISCOVERY_USERNAME: ${ONES_DISCOVERY_USERNAME:?missing application account}
+  ONES_DISCOVERY_PASSWORD: ${ONES_DISCOVERY_PASSWORD:?missing application password}
+
+x-database: &database
+  ONES_PRIMARY_DOMAIN: ${ONES_PRIMARY_DOMAIN:-localhost:18080}
+  ONES_DATABASE_URL: postgres://aster_runtime:${ASTER_RUNTIME_PASSWORD:?missing runtime password}@postgres:5432/ones?sslmode=disable
+
+x-backend: &backend
+  <<: [*discovery, *database]
+  ONES_AUTH_TRUSTED_PROXY_CIDRS: ${ASTER_NETWORK_PREFIX:-172.28.144}.10/32,${ASTER_NETWORK_PREFIX:-172.28.144}.11/32
+  ONES_RPC_CA: /run/ca.pem
+  ONES_RPC_CERT: /run/rpc.pem
+  ONES_RPC_KEY: /run/rpc.key
+
+x-http-health: &http-health
+  interval: 5s
+  timeout: 3s
+  retries: 10
+  start_period: 10s
+
+x-process: &process
+  profiles: [discovery]
+  networks: [services]
+  stop_grace_period: 45s
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  depends_on:
+    nacos: {condition: service_healthy}
+
+x-resource: &resource
+  <<: *process
+  depends_on:
+    postgres: {condition: service_healthy}
+    nacos: {condition: service_healthy}
+  volumes:
+    - ./.ones-discovery-local/ca.pem:/run/ca.pem:ro
+    - ./.ones-discovery-local/resource.pem:/run/rpc.pem:ro
+    - ./.ones-discovery-local/resource.key:/run/rpc.key:ro
+
+services:
+  postgres:
+    ports: !reset []
+    networks: [services]
+
+  nacos:
+    image: nacos/nacos-server:v2.5.2
+    profiles: [discovery]
+    # The standalone Raft peer ID in the data volume includes this IP.
+    networks:
+      services: {ipv4_address: "${ASTER_NETWORK_PREFIX:-172.28.144}.2"}
+    expose: ["8848", "9848"]
+    environment:
+      MODE: standalone
+      NACOS_AUTH_ENABLE: "true"
+      NACOS_AUTH_TOKEN: ${NACOS_AUTH_TOKEN:?missing signing key}
+      NACOS_AUTH_IDENTITY_KEY: ${NACOS_AUTH_IDENTITY_KEY:?missing server identity}
+      NACOS_AUTH_IDENTITY_VALUE: ${NACOS_AUTH_IDENTITY_VALUE:?missing server secret}
+      JVM_XMS: 256m
+      JVM_XMX: 512m
+      JVM_XMN: 128m
+    volumes:
+      - registry_data:/home/nacos/data
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "curl -fsS --max-time 2 http://127.0.0.1:8848/nacos/v1/console/health/readiness | grep -qx OK && true >/dev/tcp/127.0.0.1/9848"]
+      interval: 3s
+      timeout: 4s
+      retries: 30
+      start_period: 15s
+
+  migration:
+    profiles: [bootstrap]
+    build: *build
+    networks: [services]
+    environment:
+      ONES_DATABASE_URL: postgres://ones:${ONES_POSTGRES_PASSWORD:?missing database password}@postgres:5432/ones?sslmode=disable
+      ONES_PRIMARY_DOMAIN: ${ONES_PRIMARY_DOMAIN:-localhost:18080}
+    command: [migrate]
+
+  identity:
+    <<: *resource
+    build: {<<: *build, args: {ASTER_COMMAND: identity}}
+    environment:
+      <<: *backend
+      ONES_IDENTITY_ADDR: 0.0.0.0:8101
+      ONES_IDENTITY_GRPC_ADDR: 0.0.0.0:9101
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8101/healthz"]
+    expose: ["8101", "9101"]
+    volumes:
+      - ./.ones-discovery-local/ca.pem:/run/ca.pem:ro
+      - ./.ones-discovery-local/identity.pem:/run/rpc.pem:ro
+      - ./.ones-discovery-local/identity.key:/run/rpc.key:ro
+
+  project:
+    <<: *resource
+    build: {<<: *build, args: {ASTER_COMMAND: project}}
+    environment:
+      <<: *backend
+      ONES_PROJECT_ADDR: 0.0.0.0:8102
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8102/healthz"]
+
+  workitem:
+    <<: *resource
+    build: {<<: *build, args: {ASTER_COMMAND: workitem}}
+    environment:
+      <<: *backend
+      ONES_WORKITEM_ADDR: 0.0.0.0:8103
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8103/healthz"]
+
+  planning:
+    <<: *resource
+    build: {<<: *build, args: {ASTER_COMMAND: planning}}
+    environment:
+      <<: *backend
+      ONES_PLANNING_ADDR: 0.0.0.0:8104
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8104/healthz"]
+
+  insights:
+    <<: *resource
+    build: {<<: *build, args: {ASTER_COMMAND: insights}}
+    environment:
+      <<: *backend
+      ONES_INSIGHTS_ADDR: 0.0.0.0:8105
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8105/healthz"]
+
+  business-gateway:
+    <<: *process
+    build: {<<: *build, args: {ASTER_COMMAND: business-gateway}}
+    environment:
+      <<: *discovery
+      ONES_BUSINESS_GATEWAY_ADDR: 0.0.0.0:8080
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+    networks:
+      services: {ipv4_address: "${ASTER_NETWORK_PREFIX:-172.28.144}.10"}
+      edge: {}
+    ports: ["127.0.0.1:${ASTER_BUSINESS_PORT:-18080}:8080"]
+
+  openapi-gateway:
+    <<: *process
+    build: {<<: *build, args: {ASTER_COMMAND: openapi-gateway}}
+    environment:
+      <<: *discovery
+      ONES_OPENAPI_GATEWAY_ADDR: 0.0.0.0:8081
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
+    networks:
+      services: {ipv4_address: "${ASTER_NETWORK_PREFIX:-172.28.144}.11"}
+      edge: {}
+    ports: ["127.0.0.1:${ASTER_OPENAPI_PORT:-18081}:8081"]
+
+  workflow-jobs:
+    <<: *process
+    build: *build
+    command: [run-workflow-jobs]
+    environment: *database
+    depends_on:
+      postgres: {condition: service_healthy}
+
+networks:
+  services:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${ASTER_NETWORK_PREFIX:-172.28.144}.0/24
+          # Reserve the registry and trusted proxy addresses across scaling.
+          ip_range: ${ASTER_NETWORK_PREFIX:-172.28.144}.128/25
+  edge: {}
+
+volumes:
+  registry_data:

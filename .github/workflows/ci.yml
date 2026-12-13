@@ -32,6 +32,13 @@ jobs:
           docker compose -f compose.yaml --profile observability config -q
           docker compose -f compose.yaml --profile fullstack --profile event-bus --profile observability config -q
 
+      - name: Validate private discovery topology and scripts
+        run: |
+          bash deploy/discovery/check.sh
+          bash -n deploy/all/check.sh
+          # aster-server CI owns the full stack. This checkout defaults to PostgreSQL.
+          test "$(docker compose config --services)" = postgres
+
       - name: Check syntax of acceptance .mjs scripts
         run: |
           set -euo pipefail
@@ -58,7 +65,7 @@ jobs:
   api-acceptance:
     uses: ./.github/workflows/api-acceptance.yml
     with:
-      server_ref: a4be7bacbb13cebec5d5acddacaf32435992ce8d
+      server_ref: fe52ce40c4855af849dd2660a741163b024d9796
 
   media:
     name: Verify media isolation on gVisor

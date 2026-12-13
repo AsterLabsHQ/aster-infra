@@ -1,0 +1,4 @@
+# Compatibility entry point. Run docker compose directly in aster-server for standalone use.
+name: aster-all
+include:
+  - ../aster-server/compose.yaml

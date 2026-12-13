@@ -11,6 +11,9 @@
 
 ## Quick Bootstrap
 
+For the complete backend alone, run `docker compose up -d --build` in the
+`aster-server` checkout. The steps below are for cross-repository development.
+
 1. Clone `aster-infra` and `aster-server` side by side under `aster/` for [API acceptance](../README.md#local-api-acceptance). The client checkout is optional.
 2. Open `aster.code-workspace` in VS Code / Antigravity for unified multi-root search, Go/TS tooling, and LF formatting.
 3. Start local PostgreSQL 17:

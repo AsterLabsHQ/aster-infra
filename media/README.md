@@ -2,6 +2,8 @@
 
 一个实例同一时间只接收一次尝试。只有启动器具备本机建沙箱权限。业务进程、协调器、镜像进程均没有 Docker socket 或通用运行时 API。节点不需要安装 Docker 或 containerd。启动器使用固定版本的 [runsc 直接运行 OCI bundle](https://gvisor.dev/docs/user_guide/quick_start/oci/)，每次创建独立沙箱。[containerd + runsc shim](https://gvisor.dev/docs/user_guide/containerd/quick_start/) 只用于 CI 对照验证，不会在生产启动失败时接管。
 
+本目录的独立部署和验收命令保持可用。服务仓 `deploy/media/launcher` 以本仓 `30a4d4ca0eb0c07db945420161154572c021759a` 的启动器为兼容基线，随服务仓单独构建和验证。更新节点前核对配方、资源上限和下文的协调器协议。
+
 ## 部署
 
 使用单用途 Linux amd64 节点。验收基线为 Ubuntu 24.04、systemd 255、统一 cgroup v2、可用的 cpu/memory/pids 控制器、swap 控制和 clone3。服务依赖 [DelegateSubgroup](https://man7.org/linux/man-pages/man5/systemd.resource-control.5.html) 将启动器放在 manager 子组，保留默认 system.slice 和服务名。限制入站为协调器，运行期阻断节点对业务网络的出站访问。保持节点和协调器时钟同步。没有 runsc、缺少强制隔离能力或本地仅有 Windows 时，预览应显示不可用。

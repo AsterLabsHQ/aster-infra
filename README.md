@@ -22,6 +22,21 @@ aster/
 └── aster-infra/    # https://github.com/AsterLabsHQ/aster-infra
 ```
 
+### Split services with discovery
+
+The complete local stack now lives in **aster-server**. Run
+`docker compose up -d --build` from its root, then `docker compose ps -a`.
+Use its `docs/compose.md` for login, optional media and volume retention.
+The [compatibility entry point](compose.all.yaml) needs the matching server
+checkout next to this repository and Compose with `include` support. See the
+[migration notes](docs/discovery.md#完整后端一键启动) before switching.
+
+For the smaller stack with only the workflow worker, use `bash deploy/discovery/local.sh init`
+for a separate local stack. See the [discovery guide](docs/discovery.md) for
+private networking, generated credentials, startup, scaling and fault tests.
+Run `bash deploy/discovery/check.sh` to validate the topology offline.
+The default Compose stack and the pinned API acceptance server are unchanged.
+
 ### Local API acceptance
 
 Use PowerShell 7, Docker Compose, Node.js 22.12 or later and the Go toolchain
