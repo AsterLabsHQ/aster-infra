@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$serverCommand = & (Join-Path $PSScriptRoot 'server-command.ps1') -ServerRoot $ServerRoot
 $scenarios = @(
     'auth-bootstrap', 'content', 'software',
     'template-import', 'compound-fields', 'formula-fields',
@@ -110,7 +111,7 @@ try {
 
     Push-Location $server
     try {
-        go build -mod=readonly -o $binary ./cmd/ones
+        go build -mod=readonly -o $binary $serverCommand
         if ($LASTEXITCODE) { throw 'Backend build failed' }
     } finally { Pop-Location }
     docker compose exec -T postgres createdb -U ones $database

@@ -26,4 +26,4 @@
 
 - `aster-server/api/openapi.yaml` is the **sole source of truth** for HTTP APIs (enforced on every backend PR by `TestOpenAPIMatchesRegisteredRoutes`).
 - `aster-web/scripts/sync-openapi.ps1` syncs the pinned OpenAPI contract from `../aster-server/api/openapi.yaml` for TypeScript SDK generation.
-- `aster-server/docs/arch/table-ownership.yaml` is the **sole source of truth** for domain table ownership (enforced atomically by `internal/archguard` and `cmd/archmap -check`).
+- `aster-server/docs/arch/table-ownership.yaml` is the **sole source of truth** for domain table ownership (enforced atomically by `tools/archguard` and `cmd/archmap -check`).
