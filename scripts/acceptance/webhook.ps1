@@ -2,6 +2,7 @@
 param([string]$ServerRoot = (Join-Path $PSScriptRoot '../../../aster-server'))
 
 $ErrorActionPreference = 'Stop'
+$serverCommand = & (Join-Path $PSScriptRoot 'server-command.ps1') -ServerRoot $ServerRoot
 $previousEnvironment = @{}
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $fixtureSource = Join-Path $PSScriptRoot 'webhook'
@@ -102,7 +103,7 @@ try {
         Set-FixtureEnvironment 'GOARCH' $engine[2]
         & go build -mod=readonly -o (Join-Path $runtime 'webhook-fixture') $goSource
         if ($LASTEXITCODE) { throw 'Could not build the Linux Webhook fixture' }
-        & go build -mod=readonly -o (Join-Path $runtime 'ones') ./cmd/ones
+        & go build -mod=readonly -o (Join-Path $runtime 'ones') $serverCommand
         if ($LASTEXITCODE) { throw 'Could not build the Linux Ones binary' }
     } finally { Pop-Location }
 

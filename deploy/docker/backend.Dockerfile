@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1.7
 # Build from the backend module directory as build context:
-#   docker build -f deploy/docker/backend.Dockerfile -t ones-backend:local backend
-# Base images are pinned to exact multi-arch OCI manifest index digests matching go.mod (go 1.25.0).
+#   docker build -f deploy/docker/backend.Dockerfile -t ones-backend:local ../aster-server
+# Base images are pinned to exact multi-arch OCI manifest index digests. The builder matches go.mod.
 
-ARG GO_IMAGE=golang:1.25.0-alpine3.21@sha256:c8e1680f8002c64ddfba276a3c1f763097cb182402673143a89dcca4c107cf17
-ARG ALPINE_IMAGE=alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+ARG GO_IMAGE=golang:1.26.12-alpine3.24@sha256:f473c015711368d851c672cbbffac9492ca04923772cac4ca142e41a1c18f183
+ARG ALPINE_IMAGE=alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 
 FROM ${GO_IMAGE} AS builder
 
@@ -17,7 +17,9 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/ones ./cmd/ones
+# Older pinned server revisions still provide cmd/ones.
+RUN command=./cmd/server; if [ ! -f "$command/main.go" ]; then command=./cmd/ones; fi; \
+    CGO_ENABLED=0 GOOS=linux go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/ones "$command"
 
 FROM ${ALPINE_IMAGE} AS runtime
 

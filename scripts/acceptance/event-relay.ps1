@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$serverCommand = & (Join-Path $PSScriptRoot 'server-command.ps1') -ServerRoot $ServerRoot
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 12)
 $tokenBytes = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
@@ -368,7 +369,9 @@ function Wait-Relay($label, [scriptblock]$ready, [int]$timeoutSeconds = 40) {
 }
 
 function Start-RelayProcess($command, $label = $command) {
-    $process = Start-Process -FilePath $binary -ArgumentList @($command) -PassThru -WindowStyle Hidden `
+    $options = @{ PassThru = $true }
+    if ($IsWindows) { $options.WindowStyle = 'Hidden' }
+    $process = Start-Process -FilePath $binary -ArgumentList @($command) @options `
         -RedirectStandardError (Join-Path $runtime "$label.stderr") -RedirectStandardOutput (Join-Path $runtime "$label.stdout")
     $processes.Add($process)
     return $process
@@ -391,7 +394,7 @@ try {
     New-Item -ItemType Directory -Path $runtime | Out-Null
     Push-Location (Resolve-Path -LiteralPath $ServerRoot).Path
     try {
-        go build -mod=readonly -o $binary ./cmd/ones
+        go build -mod=readonly -o $binary $serverCommand
         if ($LASTEXITCODE) { throw 'Backend build failed' }
     } finally { Pop-Location }
 

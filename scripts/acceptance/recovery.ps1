@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$serverCommand = & (Join-Path $PSScriptRoot 'server-command.ps1') -ServerRoot $ServerRoot
 $PSNativeCommandUseErrorActionPreference = $false
 
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
@@ -81,10 +82,11 @@ VALUES ('$id', '$tenant', '$member', 'Recovery fixture', decode('$digest', 'hex'
 
 function Start-RecoveryProcess($command, $label) {
     $options = @{
-        FilePath = $binary; ArgumentList = $command; WindowStyle = 'Hidden'; PassThru = $true
+        FilePath = $binary; ArgumentList = $command; PassThru = $true
         RedirectStandardOutput = Join-Path $runtime "$label.stdout"
         RedirectStandardError = Join-Path $runtime "$label.stderr"
     }
+    if ($IsWindows) { $options.WindowStyle = 'Hidden' }
     $process = Start-Process @options
     $processes.Add($process)
     $process
@@ -249,14 +251,27 @@ SELECT json_build_object(
     'cursor', (SELECT last_position FROM automation_rule_progress WHERE project_id = '$projectId' AND rule_id = 'recovery-rule'),
     'outbox', (SELECT count(*) FROM event_outbox WHERE project_id = '$projectId'),
     'tail', (SELECT max(position) FROM event_outbox WHERE project_id = '$projectId'),
-    'pending', (SELECT event.position FROM event_outbox event JOIN audit_events audit ON audit.id = event.event_id
-        WHERE event.project_id = '$projectId' AND audit.resource_id = '$pendingId' AND audit.event_type = 'work_item.created'),
+    -- Rule progress uses project stream sequences. The global outbox position is for the fork check only.
+    'streamTail', (SELECT max(stream_sequence) FROM event_relay_queue
+        WHERE scope_kind = 'project' AND scope_id = '$projectId' AND event_type = 'work_item.created'),
+    'pending', (SELECT event.stream_sequence FROM event_relay_queue event JOIN audit_events audit ON audit.id = event.event_id
+        WHERE event.scope_kind = 'project' AND event.scope_id = '$projectId'
+            AND audit.resource_id = '$pendingId' AND audit.event_type = 'work_item.created'),
     'runs', (SELECT count(*) FROM runs),
     'effects', (SELECT count(*) FROM effects),
     'effectDigest', (SELECT encode(sha256(convert_to(coalesce(string_agg(to_jsonb(effects)::text, chr(10) ORDER BY id), ''), 'UTF8')), 'hex') FROM effects)
 );
 "@
     $json | ConvertFrom-Json
+}
+
+function Wait-RecoveryRuleCursor($worker, $database, $projectId, $recordId) {
+    # A receipt commits before the runner consumes its own follow-up event.
+    # Stopping it in between can leave that event leased in the backup.
+    Wait-Recovery 'automation rule cursor' $worker {
+        $state = Get-RecoveryPositions $database $projectId $recordId
+        if ($state.streamTail -and $state.cursor -eq $state.streamTail) { $state }
+    }
 }
 
 function Wait-RecoveryAutomation($worker, $runPath, $recordId) {
@@ -282,7 +297,13 @@ function Invoke-RecoveryWebhookFixture($database, [ValidateSet('seed', 'source',
     Set-RecoveryEnvironment 'ONES_WEBHOOK_RECOVERY_FIXTURE' $webhookFixture
     Push-Location $server
     try {
-        $output = @(& go test -mod=readonly ./cmd/ones -run '^TestWebhookArchiveRecoveryFixture$' -count=1 -timeout 90s -v 2>&1)
+        # Older revisions keep the archive fixture in the executable package.
+        $fixturePackage = if (Test-Path -LiteralPath './test/testworld/openplatformfixture/webhook_archive_test.go' -PathType Leaf) {
+            './test/testworld/openplatformfixture'
+        } else {
+            $serverCommand
+        }
+        $output = @(& go test -mod=readonly $fixturePackage -run '^TestWebhookArchiveRecoveryFixture$' -count=1 -timeout 90s -v 2>&1)
         $status = $LASTEXITCODE
     } finally { Pop-Location }
     $marker = "WEBHOOK_RECOVERY_$($mode.ToUpperInvariant())_OK"
@@ -320,7 +341,7 @@ try {
     $createdDirectory = $true
     Push-Location $server
     try {
-        go build -mod=readonly -o $binary ./cmd/ones
+        go build -mod=readonly -o $binary $serverCommand
         if ($LASTEXITCODE) { throw 'Backend build failed' }
     } finally { Pop-Location }
 
@@ -425,6 +446,7 @@ try {
     $first = Invoke-RecoveryApi 'POST' $recordsPath $token @{ typeId = 'request'; title = 'Processed before backup' } 201
     $worker = Start-RecoveryProcess 'run-automation' 'source-worker'
     $done = Wait-RecoveryAutomation $worker $runsPath $first.id
+    Wait-RecoveryRuleCursor $worker $source $project.id $first.id | Out-Null
     Stop-RecoveryProcess $worker
     $checkpoint = Get-RecoveryPage $primary $primary.Subscription.startCursor 1
     if (!$checkpoint.hasMore -or $checkpoint.items.Count -ne 1 -or $checkpoint.items[0].resource.id -ne $first.id) {
@@ -434,7 +456,8 @@ try {
     $pending = Invoke-RecoveryApi 'POST' $recordsPath $token @{ typeId = 'request'; title = 'Pending at backup' } 201
     $before = Get-RecoveryPositions $source $project.id $pending.id
     $suffixPage = Get-RecoveryPage $primary $checkpoint.nextCursor
-    if ($before.runs -ne 1 -or $before.effects -ne 1 -or !$before.pending -or $before.cursor -ge $before.pending -or $suffixPage.items.Count -ne 2 -or
+    if ($before.runs -ne 1 -or $before.effects -ne 1 -or !$before.pending -or $before.cursor -ge $before.pending -or
+        $before.streamTail -ne $before.pending -or $suffixPage.items.Count -ne 2 -or
         $suffixPage.items[0].resource.id -ne $done.resultRecordId -or $suffixPage.items[1].resource.id -ne $pending.id) {
         throw 'Source did not preserve exactly one processed and one pending trigger'
     }
@@ -534,9 +557,9 @@ try {
         $created.typeId -ne 'follow_up' -or $fresh.items.Count -ne 1 -or $fresh.items[0].resource.id -ne $created.id) {
         throw 'Replayed automation did not keep the old receipt and add exactly one result/event'
     }
-    $after = Get-RecoveryPositions $target $project.id $pending.id
+    $after = Wait-RecoveryRuleCursor $workers[0] $target $project.id $pending.id
     if ($after.runs -ne 2 -or $after.effects -ne 2 -or $after.outbox -ne $before.outbox + 1 -or
-        $after.cursor -ne $before.pending -or $after.tail -le $before.tail) {
+        $after.pending -ne $before.pending -or $after.cursor -ne $before.pending + 1 -or $after.tail -le $before.tail) {
         throw 'Restored automation cursor, receipt or outbox did not advance as expected'
     }
     if ($after.tail -ne $sourceFork.tail -or !$fresh.items[0].event_id -or
@@ -625,7 +648,7 @@ SELECT count(*) FROM rewound;
                 if ((Split-Path -Parent $directory) -ne $repo -or (Split-Path -Leaf $directory) -cnotmatch '^\.ones-recovery-[0-9a-f]{12}$') {
                     throw 'Unexpected cleanup directory'
                 }
-                Remove-Item -LiteralPath $directory -Recurse
+                Remove-Item -LiteralPath $directory -Recurse -Force
             } catch { $cleanupErrors.Add($_.Exception.Message) }
         }
     } finally {
